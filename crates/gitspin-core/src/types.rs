@@ -45,6 +45,58 @@ impl TimeWindow {
     }
 }
 
+/// Upper bound on how many upstream result pages a provider read may
+/// traverse.
+///
+/// Adapters receive this explicitly and never infer a bound from a parameter
+/// name or string. The default is one page, which preserves the original
+/// single-page behavior for callers that omit the parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageLimit {
+    max_pages: u32,
+}
+
+impl PageLimit {
+    /// Bound used when the caller omits the parameter.
+    pub const DEFAULT_MAX_PAGES: u32 = 1;
+    /// Highest accepted bound.
+    pub const MAX_MAX_PAGES: u32 = 10;
+
+    /// Validate an explicit bound.
+    ///
+    /// # Errors
+    /// Returns [`PageLimitError`] when `max_pages` is outside `1..=10`.
+    pub const fn new(max_pages: u32) -> Result<Self, PageLimitError> {
+        if max_pages >= Self::DEFAULT_MAX_PAGES && max_pages <= Self::MAX_MAX_PAGES {
+            Ok(Self { max_pages })
+        } else {
+            Err(PageLimitError { max_pages })
+        }
+    }
+
+    /// The validated page bound.
+    #[must_use]
+    pub const fn max_pages(self) -> u32 {
+        self.max_pages
+    }
+}
+
+impl Default for PageLimit {
+    fn default() -> Self {
+        Self {
+            max_pages: Self::DEFAULT_MAX_PAGES,
+        }
+    }
+}
+
+/// A `max_pages` value outside the accepted `1..=10` range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("max_pages must be an integer between 1 and 10, got {max_pages}")]
+pub struct PageLimitError {
+    /// The rejected value.
+    pub max_pages: u32,
+}
+
 /// Per-contributor commit count over the queried window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContributorSummary {
@@ -116,6 +168,18 @@ mod tests {
         let json = serde_json::to_string(&w).expect("serialize");
         let back: TimeWindow = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, w);
+    }
+
+    #[test]
+    fn page_limit_bounds_and_default() {
+        assert_eq!(PageLimit::default().max_pages(), 1);
+        assert_eq!(PageLimit::new(1).expect("lower bound").max_pages(), 1);
+        assert_eq!(PageLimit::new(10).expect("upper bound").max_pages(), 10);
+        for rejected in [0u32, 11, 100, u32::MAX] {
+            let err = PageLimit::new(rejected).expect_err("bound outside 1..=10");
+            assert_eq!(err.max_pages, rejected);
+            assert!(err.to_string().contains("max_pages"));
+        }
     }
 
     #[test]
