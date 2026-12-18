@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use gitspin_core::{
-    CommitSummary, ContributionProvider, ContributorSummary, LinesChanged, ProviderError, RepoRef,
-    ReviewSummary, TimeWindow,
+    CommitSummary, ContributionProvider, ContributorSummary, LinesChanged, PageLimit,
+    ProviderError, RepoRef, ReviewSummary, TimeWindow,
 };
 use serde_json::Value;
 
@@ -114,16 +114,17 @@ impl ForgejoProvider {
             .map_err(|e| ProviderError::Response(e.to_string()))
     }
 
-    /// Fetch every page of a paged collection, `limit`/`page` appended to the
-    /// caller's base query. Stops on the first short page.
+    /// Fetch every page of a paged collection up to the explicit `pages`
+    /// bound, `limit`/`page` appended to the caller's base query. Stops on the
+    /// first short page.
     async fn get_all_pages(
         &self,
         path: &str,
         base: &[(String, String)],
+        pages: PageLimit,
     ) -> Result<Vec<Value>, ProviderError> {
         let mut out = Vec::new();
-        let mut page = 1u64;
-        loop {
+        for page in 1..=pages.max_pages() {
             let mut query = base.to_vec();
             query.push(("limit".to_string(), PAGE_LIMIT.to_string()));
             query.push(("page".to_string(), page.to_string()));
@@ -133,19 +134,21 @@ impl ForgejoProvider {
             if short {
                 break;
             }
-            page += 1;
         }
         Ok(out)
     }
 
-    /// Fetch the full commit list for one repository within the window.
+    /// Fetch the commit list for one repository within the window, bounded by
+    /// the explicit `pages` argument.
     async fn fetch_commits(
         &self,
         repo: &RepoRef,
         window: &TimeWindow,
+        pages: PageLimit,
     ) -> Result<Vec<Value>, ProviderError> {
         let path = format!("/repos/{}/commits", repo.full_name());
-        self.get_all_pages(&path, &window_query(window)).await
+        self.get_all_pages(&path, &window_query(window), pages)
+            .await
     }
 }
 
@@ -294,8 +297,9 @@ impl ContributionProvider for ForgejoProvider {
         &self,
         repos: &[RepoRef],
         window: &TimeWindow,
+        pages: PageLimit,
     ) -> Result<Vec<ContributorSummary>, ProviderError> {
-        let commits = self.commits(repos, window).await?;
+        let commits = self.commits(repos, window, pages).await?;
         let mut counts: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
         for commit in commits {
             if let Some(login) = commit.author {
@@ -315,10 +319,11 @@ impl ContributionProvider for ForgejoProvider {
         &self,
         repos: &[RepoRef],
         window: &TimeWindow,
+        pages: PageLimit,
     ) -> Result<Vec<CommitSummary>, ProviderError> {
         let mut out = Vec::new();
         for repo in repos {
-            for value in self.fetch_commits(repo, window).await? {
+            for value in self.fetch_commits(repo, window, pages).await? {
                 if let Some(commit) = parse_commit(&value) {
                     out.push(commit);
                 }
@@ -331,10 +336,11 @@ impl ContributionProvider for ForgejoProvider {
         &self,
         repos: &[RepoRef],
         window: &TimeWindow,
+        pages: PageLimit,
     ) -> Result<LinesChanged, ProviderError> {
         let mut totals = LinesChanged::default();
         for repo in repos {
-            for value in self.fetch_commits(repo, window).await? {
+            for value in self.fetch_commits(repo, window, pages).await? {
                 let (added, removed) = match parse_inline_stats(&value)? {
                     Some(stats) => stats,
                     None => {
@@ -359,17 +365,18 @@ impl ContributionProvider for ForgejoProvider {
         &self,
         repos: &[RepoRef],
         _window: &TimeWindow,
+        pages: PageLimit,
     ) -> Result<Vec<ReviewSummary>, ProviderError> {
         let mut out = Vec::new();
         let pull_query = vec![("state".to_string(), "all".to_string())];
         for repo in repos {
             let pulls_path = format!("/repos/{}/pulls", repo.full_name());
-            for pull in self.get_all_pages(&pulls_path, &pull_query).await? {
+            for pull in self.get_all_pages(&pulls_path, &pull_query, pages).await? {
                 let Some(number) = pull.get("number").and_then(Value::as_u64) else {
                     continue;
                 };
                 let reviews_path = format!("/repos/{}/pulls/{number}/reviews", repo.full_name());
-                for value in self.get_all_pages(&reviews_path, &[]).await? {
+                for value in self.get_all_pages(&reviews_path, &[], pages).await? {
                     if let Some(review) = parse_review(&value, number) {
                         out.push(review);
                     }
@@ -657,6 +664,7 @@ mod tests {
                     RepoRef::new("acme", "other"),
                 ],
                 &window,
+                PageLimit::new(2).expect("limit"),
             )
             .await
             .expect("contributors");
@@ -722,7 +730,11 @@ mod tests {
         let (base, requests) = spawn_loopback(routes);
         let provider = ForgejoProvider::new(base, None).expect("provider");
         let reviews = provider
-            .reviews(&[RepoRef::new("acme", "widget")], &TimeWindow::unbounded())
+            .reviews(
+                &[RepoRef::new("acme", "widget")],
+                &TimeWindow::unbounded(),
+                PageLimit::default(),
+            )
             .await
             .expect("reviews");
         assert_eq!(reviews.len(), 3);
@@ -770,7 +782,11 @@ mod tests {
         let provider = ForgejoProvider::new(base, None).expect("provider");
         assert_eq!(
             provider
-                .lines_changed(&[RepoRef::new("acme", "widget")], &TimeWindow::unbounded())
+                .lines_changed(
+                    &[RepoRef::new("acme", "widget")],
+                    &TimeWindow::unbounded(),
+                    PageLimit::default(),
+                )
                 .await
                 .expect("lines"),
             LinesChanged {
@@ -799,7 +815,11 @@ mod tests {
         let (base, _) = spawn_loopback(routes);
         let provider = ForgejoProvider::new(base, None).expect("provider");
         match provider
-            .lines_changed(&[RepoRef::new("acme", "widget")], &TimeWindow::unbounded())
+            .lines_changed(
+                &[RepoRef::new("acme", "widget")],
+                &TimeWindow::unbounded(),
+                PageLimit::default(),
+            )
             .await
         {
             Err(ProviderError::Response(message)) => {
@@ -819,7 +839,11 @@ mod tests {
         let provider = ForgejoProvider::new(base, None).expect("provider");
         assert!(matches!(
             provider
-                .commits(&[RepoRef::new("acme", "widget")], &TimeWindow::unbounded())
+                .commits(
+                    &[RepoRef::new("acme", "widget")],
+                    &TimeWindow::unbounded(),
+                    PageLimit::default(),
+                )
                 .await,
             Err(ProviderError::Request(_))
         ));
@@ -836,7 +860,11 @@ mod tests {
         let provider = ForgejoProvider::new(base, None).expect("provider");
         assert!(matches!(
             provider
-                .commits(&[RepoRef::new("acme", "widget")], &TimeWindow::unbounded())
+                .commits(
+                    &[RepoRef::new("acme", "widget")],
+                    &TimeWindow::unbounded(),
+                    PageLimit::default(),
+                )
                 .await,
             Err(ProviderError::Response(_))
         ));
@@ -848,13 +876,13 @@ mod tests {
         let provider = ForgejoProvider::new(format!("{base}/"), None).expect("provider");
         assert_eq!(
             provider
-                .lines_changed(&[], &TimeWindow::unbounded())
+                .lines_changed(&[], &TimeWindow::unbounded(), PageLimit::default())
                 .await
                 .expect("empty"),
             LinesChanged::default()
         );
         assert!(provider
-            .contributors(&[], &TimeWindow::unbounded())
+            .contributors(&[], &TimeWindow::unbounded(), PageLimit::default())
             .await
             .expect("empty")
             .is_empty());

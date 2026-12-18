@@ -41,6 +41,11 @@ operations:
         type: string
         required: false
         location: query
+      - name: max_pages
+        description: Bounds how many upstream result pages the adapter may traverse; the effective default is 1 when omitted and accepted values are 1 through 10.
+        type: u32
+        required: false
+        location: query
 
   - name: list_commits
     description: Commits across the requested repo and time window.
@@ -72,6 +77,11 @@ operations:
       - name: until
         description: Upper bound (RFC 3339), exclusive.
         type: string
+        required: false
+        location: query
+      - name: max_pages
+        description: Bounds how many upstream result pages the adapter may traverse; the effective default is 1 when omitted and accepted values are 1 through 10.
+        type: u32
         required: false
         location: query
 
@@ -107,6 +117,11 @@ operations:
         type: string
         required: false
         location: query
+      - name: max_pages
+        description: Bounds how many upstream result pages the adapter may traverse; the effective default is 1 when omitted and accepted values are 1 through 10.
+        type: u32
+        required: false
+        location: query
 
   - name: list_reviews
     description: PR reviews across the requested repo and time window.
@@ -138,5 +153,10 @@ operations:
       - name: until
         description: Upper bound (RFC 3339), exclusive.
         type: string
+        required: false
+        location: query
+      - name: max_pages
+        description: Bounds how many upstream result pages the adapter may traverse; the effective default is 1 when omitted and accepted values are 1 through 10.
+        type: u32
         required: false
         location: query

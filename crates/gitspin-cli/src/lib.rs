@@ -12,7 +12,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use clap::Parser;
 use gitspin_core::{
-    ContributionProvider, LinesChanged, ProviderConfig, ProviderError, RepoRef, TimeWindow,
+    ContributionProvider, LinesChanged, PageLimit, ProviderConfig, ProviderError, RepoRef,
+    TimeWindow,
 };
 use serde_json::Value;
 
@@ -117,6 +118,47 @@ fn query_opt(input: &generated::GeneratedOperationInput, key: &str) -> Option<St
     input.query.get(key).cloned()
 }
 
+/// Parse the optional `max_pages` bound for the four read operations.
+///
+/// Omitted means one upstream page. Non-numeric, zero and greater-than-ten
+/// values are rejected with the same typed bad-request error the other
+/// parameter checks use.
+fn page_limit(input: &generated::GeneratedOperationInput) -> Result<PageLimit, OperationError> {
+    let Some(raw) = query_opt(input, "max_pages") else {
+        return Ok(PageLimit::default());
+    };
+    let parsed: u32 = raw.trim().parse().map_err(|_| {
+        bad_request(format!(
+            "max_pages must be an integer between 1 and 10: {raw}"
+        ))
+    })?;
+    PageLimit::new(parsed).map_err(|err| bad_request(err.to_string()))
+}
+
+/// Flatten scalar CLI parameters into the generated string-query input.
+///
+/// Every generated surface funnels through one string-keyed query map, so
+/// numeric parameters such as `max_pages` are stringified here and then parsed
+/// by the dispatch with its own typed validation.
+fn scalar_params(params: &Value) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let Some(object) = params.as_object() else {
+        return out;
+    };
+    for (key, value) in object {
+        let scalar = match value {
+            Value::String(text) => Some(text.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            Value::Bool(flag) => Some(flag.to_string()),
+            _ => None,
+        };
+        if let Some(scalar) = scalar {
+            out.insert(key.clone(), scalar);
+        }
+    }
+    out
+}
+
 /// The single dispatch every generated surface funnels through.
 ///
 /// # Errors
@@ -152,13 +194,14 @@ pub async fn execute_operation(
         since: query_opt(&input, "since"),
         until: query_opt(&input, "until"),
     };
+    let pages = page_limit(&input)?;
 
     match operation {
         "list_contributors" => {
             let repos = vec![repo];
             let contributors = state
                 .provider
-                .contributors(&repos, &window)
+                .contributors(&repos, &window, pages)
                 .await
                 .map_err(provider_error)?;
             serde_json::to_value(contributors)
@@ -168,7 +211,7 @@ pub async fn execute_operation(
             let repos = vec![repo];
             let commits = state
                 .provider
-                .commits(&repos, &window)
+                .commits(&repos, &window, pages)
                 .await
                 .map_err(provider_error)?;
             serde_json::to_value(commits).map_err(|e| bad_request(format!("serialize failed: {e}")))
@@ -177,7 +220,7 @@ pub async fn execute_operation(
             let repos = vec![repo];
             let lines: LinesChanged = state
                 .provider
-                .lines_changed(&repos, &window)
+                .lines_changed(&repos, &window, pages)
                 .await
                 .map_err(provider_error)?;
             serde_json::to_value(lines).map_err(|e| bad_request(format!("serialize failed: {e}")))
@@ -186,7 +229,7 @@ pub async fn execute_operation(
             let repos = vec![repo];
             let reviews = state
                 .provider
-                .reviews(&repos, &window)
+                .reviews(&repos, &window, pages)
                 .await
                 .map_err(provider_error)?;
             serde_json::to_value(reviews).map_err(|e| bad_request(format!("serialize failed: {e}")))
@@ -276,7 +319,13 @@ pub async fn dispatch_mcp_tool(
         .unwrap_or_default();
     let mut body_map = serde_json::Map::new();
     for (key, location) in &op_locations {
-        let value = args.get(key).cloned().unwrap_or(Value::Null);
+        // Absent (or explicitly null) optional arguments stay absent: the
+        // generated string-query map must not receive a literal "null", which
+        // optional parsers such as `max_pages` and `since`/`until` would
+        // otherwise reject as malformed input.
+        let Some(value) = args.get(key).filter(|value| !value.is_null()) else {
+            continue;
+        };
         match location.as_str().unwrap_or("body") {
             "path" => {
                 path.insert(key.clone(), value.as_str().unwrap_or_default().to_owned());
@@ -285,7 +334,7 @@ pub async fn dispatch_mcp_tool(
                 query.insert(key.clone(), value.to_string().trim_matches('"').to_owned());
             }
             _ => {
-                body_map.insert(key.clone(), value);
+                body_map.insert(key.clone(), value.clone());
             }
         }
     }
@@ -340,18 +389,9 @@ pub async fn run_cli() -> anyhow::Result<()> {
 
     let operation = cli.command.operation_name();
     let params = cli.command.parameters_json();
-    let string_params: std::collections::BTreeMap<String, String> = params
-        .as_object()
-        .map(|o| {
-            o.iter()
-                .filter(|(_, v)| v.is_string())
-                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
     let input = generated::GeneratedOperationInput {
         path: std::collections::BTreeMap::new(),
-        query: string_params.clone(),
+        query: scalar_params(&params),
         body: Value::Null,
     };
 
@@ -380,6 +420,7 @@ mod tests {
             &self,
             _repos: &[RepoRef],
             _window: &TimeWindow,
+            _pages: PageLimit,
         ) -> Result<Vec<ContributorSummary>, ProviderError> {
             Ok(vec![ContributorSummary {
                 login: "shiv".into(),
@@ -390,6 +431,7 @@ mod tests {
             &self,
             _repos: &[RepoRef],
             _window: &TimeWindow,
+            _pages: PageLimit,
         ) -> Result<Vec<CommitSummary>, ProviderError> {
             Ok(vec![CommitSummary {
                 id: "abc".into(),
@@ -403,6 +445,7 @@ mod tests {
             &self,
             _repos: &[RepoRef],
             _window: &TimeWindow,
+            _pages: PageLimit,
         ) -> Result<LinesChanged, ProviderError> {
             Ok(LinesChanged {
                 added: 10,
@@ -413,6 +456,7 @@ mod tests {
             &self,
             _repos: &[RepoRef],
             _window: &TimeWindow,
+            _pages: PageLimit,
         ) -> Result<Vec<ReviewSummary>, ProviderError> {
             Ok(vec![ReviewSummary {
                 pr_number: 1,
@@ -548,5 +592,157 @@ mod tests {
             Err(other) => panic!("unexpected error: {other}"),
             Ok(_) => panic!("gitlab must remain NotImplemented"),
         }
+    }
+    /// Provider that records the exact pagination bound each call receives.
+    #[derive(Default)]
+    struct RecordingProvider {
+        limits: std::sync::Mutex<Vec<u32>>,
+    }
+
+    impl RecordingProvider {
+        fn limits(&self) -> Vec<u32> {
+            self.limits.lock().expect("limit capture lock").clone()
+        }
+
+        fn record(&self, pages: PageLimit) {
+            self.limits
+                .lock()
+                .expect("limit capture lock")
+                .push(pages.max_pages());
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ContributionProvider for RecordingProvider {
+        fn name(&self) -> &'static str {
+            "github"
+        }
+        async fn contributors(
+            &self,
+            _repos: &[RepoRef],
+            _window: &TimeWindow,
+            pages: PageLimit,
+        ) -> Result<Vec<ContributorSummary>, ProviderError> {
+            self.record(pages);
+            Ok(Vec::new())
+        }
+        async fn commits(
+            &self,
+            _repos: &[RepoRef],
+            _window: &TimeWindow,
+            pages: PageLimit,
+        ) -> Result<Vec<CommitSummary>, ProviderError> {
+            self.record(pages);
+            Ok(Vec::new())
+        }
+        async fn lines_changed(
+            &self,
+            _repos: &[RepoRef],
+            _window: &TimeWindow,
+            pages: PageLimit,
+        ) -> Result<LinesChanged, ProviderError> {
+            self.record(pages);
+            Ok(LinesChanged::default())
+        }
+        async fn reviews(
+            &self,
+            _repos: &[RepoRef],
+            _window: &TimeWindow,
+            pages: PageLimit,
+        ) -> Result<Vec<ReviewSummary>, ProviderError> {
+            self.record(pages);
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn max_pages_defaults_to_one_page() {
+        let provider = Arc::new(RecordingProvider::default());
+        let state = AppState::with_provider(Arc::clone(&provider) as Arc<dyn ContributionProvider>);
+        execute_operation(
+            &state,
+            "list_commits",
+            input(&[("provider", "github"), ("owner", "o"), ("repo", "r")]),
+        )
+        .await
+        .expect("dispatch without max_pages");
+        assert_eq!(provider.limits(), vec![PageLimit::DEFAULT_MAX_PAGES]);
+    }
+
+    #[tokio::test]
+    async fn max_pages_is_forwarded_to_the_provider() {
+        let provider = Arc::new(RecordingProvider::default());
+        let state = AppState::with_provider(Arc::clone(&provider) as Arc<dyn ContributionProvider>);
+        for operation in [
+            "list_contributors",
+            "list_commits",
+            "lines_changed",
+            "list_reviews",
+        ] {
+            execute_operation(
+                &state,
+                operation,
+                input(&[
+                    ("provider", "github"),
+                    ("owner", "o"),
+                    ("repo", "r"),
+                    ("max_pages", "10"),
+                ]),
+            )
+            .await
+            .expect("dispatch with max_pages=10");
+        }
+        assert_eq!(provider.limits(), vec![10, 10, 10, 10]);
+    }
+
+    #[tokio::test]
+    async fn max_pages_rejects_out_of_range_and_non_numeric_values() {
+        for raw in ["", "0", "11", "abc", "1.5", "-1", "99999999999"] {
+            let provider = Arc::new(RecordingProvider::default());
+            let state =
+                AppState::with_provider(Arc::clone(&provider) as Arc<dyn ContributionProvider>);
+            let err = execute_operation(
+                &state,
+                "list_reviews",
+                input(&[
+                    ("provider", "github"),
+                    ("owner", "o"),
+                    ("repo", "r"),
+                    ("max_pages", raw),
+                ]),
+            )
+            .await
+            .expect_err("max_pages must be rejected");
+            assert_eq!(
+                err.status,
+                StatusCode::BAD_REQUEST,
+                "max_pages={raw:?} must be a typed bad request"
+            );
+            assert!(
+                err.message.contains("max_pages"),
+                "max_pages={raw:?} error names the parameter: {}",
+                err.message
+            );
+            assert!(
+                provider.limits().is_empty(),
+                "rejected max_pages={raw:?} never reaches the provider"
+            );
+        }
+    }
+
+    #[test]
+    fn scalar_params_stringifies_numeric_cli_values() {
+        let params = serde_json::json!({
+            "provider": "github",
+            "max_pages": 7,
+            "since": serde_json::Value::Null,
+        });
+        let flattened = scalar_params(&params);
+        assert_eq!(
+            flattened.get("provider").map(String::as_str),
+            Some("github")
+        );
+        assert_eq!(flattened.get("max_pages").map(String::as_str), Some("7"));
+        assert!(!flattened.contains_key("since"));
     }
 }

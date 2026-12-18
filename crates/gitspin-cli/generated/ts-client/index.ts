@@ -67,6 +67,7 @@ export interface ListContributorsParams {
   repo: string;
   since?: string;
   until?: string;
+  max_pages?: number;
 }
 
 /** Result type declared as `Vec<ContributorSummary>`. */
@@ -79,6 +80,7 @@ export interface ListCommitsParams {
   repo: string;
   since?: string;
   until?: string;
+  max_pages?: number;
 }
 
 /** Result type declared as `Vec<CommitSummary>`. */
@@ -91,6 +93,7 @@ export interface LinesChangedParams {
   repo: string;
   since?: string;
   until?: string;
+  max_pages?: number;
 }
 
 /** Result type declared as `LinesChanged`. */
@@ -103,6 +106,7 @@ export interface ListReviewsParams {
   repo: string;
   since?: string;
   until?: string;
+  max_pages?: number;
 }
 
 /** Result type declared as `Vec<ReviewSummary>`. */
@@ -146,6 +150,9 @@ export class GitspinClient {
     if (params.until !== undefined) {
       url.searchParams.set("until", String(params.until));
     }
+    if (params.max_pages !== undefined) {
+      url.searchParams.set("max_pages", String(params.max_pages));
+    }
     return this.request(url, {
       method: "GET",
     });
@@ -168,6 +175,9 @@ export class GitspinClient {
     }
     if (params.until !== undefined) {
       url.searchParams.set("until", String(params.until));
+    }
+    if (params.max_pages !== undefined) {
+      url.searchParams.set("max_pages", String(params.max_pages));
     }
     return this.request(url, {
       method: "GET",
@@ -192,6 +202,9 @@ export class GitspinClient {
     if (params.until !== undefined) {
       url.searchParams.set("until", String(params.until));
     }
+    if (params.max_pages !== undefined) {
+      url.searchParams.set("max_pages", String(params.max_pages));
+    }
     return this.request(url, {
       method: "GET",
     });
@@ -214,6 +227,9 @@ export class GitspinClient {
     }
     if (params.until !== undefined) {
       url.searchParams.set("until", String(params.until));
+    }
+    if (params.max_pages !== undefined) {
+      url.searchParams.set("max_pages", String(params.max_pages));
     }
     return this.request(url, {
       method: "GET",

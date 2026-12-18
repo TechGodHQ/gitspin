@@ -32,10 +32,10 @@ impl GeneratedCommand {
     pub fn parameters_json(&self) -> serde_json::Value {
         match self {
             Self::ProviderInfo(_args) => serde_json::json!({}),
-            Self::ListContributors(args) => serde_json::json!({"provider": args.provider.clone(), "owner": args.owner.clone(), "repo": args.repo.clone(), "since": args.since.clone(), "until": args.until.clone()}),
-            Self::ListCommits(args) => serde_json::json!({"provider": args.provider.clone(), "owner": args.owner.clone(), "repo": args.repo.clone(), "since": args.since.clone(), "until": args.until.clone()}),
-            Self::LinesChanged(args) => serde_json::json!({"provider": args.provider.clone(), "owner": args.owner.clone(), "repo": args.repo.clone(), "since": args.since.clone(), "until": args.until.clone()}),
-            Self::ListReviews(args) => serde_json::json!({"provider": args.provider.clone(), "owner": args.owner.clone(), "repo": args.repo.clone(), "since": args.since.clone(), "until": args.until.clone()}),
+            Self::ListContributors(args) => serde_json::json!({"provider": args.provider.clone(), "owner": args.owner.clone(), "repo": args.repo.clone(), "since": args.since.clone(), "until": args.until.clone(), "max_pages": args.max_pages.clone()}),
+            Self::ListCommits(args) => serde_json::json!({"provider": args.provider.clone(), "owner": args.owner.clone(), "repo": args.repo.clone(), "since": args.since.clone(), "until": args.until.clone(), "max_pages": args.max_pages.clone()}),
+            Self::LinesChanged(args) => serde_json::json!({"provider": args.provider.clone(), "owner": args.owner.clone(), "repo": args.repo.clone(), "since": args.since.clone(), "until": args.until.clone(), "max_pages": args.max_pages.clone()}),
+            Self::ListReviews(args) => serde_json::json!({"provider": args.provider.clone(), "owner": args.owner.clone(), "repo": args.repo.clone(), "since": args.since.clone(), "until": args.until.clone(), "max_pages": args.max_pages.clone()}),
         }
     }
 }
@@ -61,6 +61,9 @@ pub struct ListContributorsArgs {
     /// Upper bound (RFC 3339), exclusive.
     #[arg(long)]
     pub until: Option<String>,
+    /// Bounds how many upstream result pages the adapter may traverse; the effective default is 1 when omitted and accepted values are 1 through 10.
+    #[arg(long)]
+    pub max_pages: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Args)]
@@ -80,6 +83,9 @@ pub struct ListCommitsArgs {
     /// Upper bound (RFC 3339), exclusive.
     #[arg(long)]
     pub until: Option<String>,
+    /// Bounds how many upstream result pages the adapter may traverse; the effective default is 1 when omitted and accepted values are 1 through 10.
+    #[arg(long)]
+    pub max_pages: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Args)]
@@ -99,6 +105,9 @@ pub struct LinesChangedArgs {
     /// Upper bound (RFC 3339), exclusive.
     #[arg(long)]
     pub until: Option<String>,
+    /// Bounds how many upstream result pages the adapter may traverse; the effective default is 1 when omitted and accepted values are 1 through 10.
+    #[arg(long)]
+    pub max_pages: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Args)]
@@ -118,4 +127,7 @@ pub struct ListReviewsArgs {
     /// Upper bound (RFC 3339), exclusive.
     #[arg(long)]
     pub until: Option<String>,
+    /// Bounds how many upstream result pages the adapter may traverse; the effective default is 1 when omitted and accepted values are 1 through 10.
+    #[arg(long)]
+    pub max_pages: Option<u32>,
 }
