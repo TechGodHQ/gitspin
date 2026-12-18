@@ -10,13 +10,26 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use gitspin_core::{
-    CommitSummary, ContributionProvider, ContributorSummary, LinesChanged, ProviderError, RepoRef,
-    ReviewSummary, TimeWindow,
+    CommitSummary, ContributionProvider, ContributorSummary, LinesChanged, PageLimit,
+    ProviderError, RepoRef, ReviewSummary, TimeWindow,
 };
 use serde_json::Value;
 
 /// Default GitHub REST API base.
 pub const DEFAULT_API_BASE: &str = "https://api.github.com";
+
+/// Upstream page size requested from GitHub.
+const PER_PAGE: u32 = 100;
+
+/// Add the optional time-window bounds to a query.
+fn push_window_query(query: &mut Vec<(&'static str, String)>, window: &TimeWindow) {
+    if let Some(since) = &window.since {
+        query.push(("since", since.clone()));
+    }
+    if let Some(until) = &window.until {
+        query.push(("until", until.clone()));
+    }
+}
 
 /// GitHub provider adapter.
 #[derive(Debug, Clone)]
@@ -52,7 +65,7 @@ impl GitHubProvider {
         })
     }
 
-    fn get(&self, path: &str, query: &[(&str, &str)]) -> reqwest::RequestBuilder {
+    fn get(&self, path: &str, query: &[(&str, String)]) -> reqwest::RequestBuilder {
         let mut req = self
             .http
             .get(format!("{}{path}", self.api_base))
@@ -63,21 +76,15 @@ impl GitHubProvider {
         req
     }
 
-    async fn fetch_commits_page(
+    /// Fetch one JSON array collection, mapping non-success and bad JSON to
+    /// typed provider errors.
+    async fn fetch_page(
         &self,
-        repo: &RepoRef,
-        window: &TimeWindow,
+        path: &str,
+        query: &[(&str, String)],
     ) -> Result<Vec<Value>, ProviderError> {
-        let path = format!("/repos/{}/commits", repo.full_name());
-        let mut query: Vec<(&str, &str)> = vec![("per_page", "100")];
-        if let Some(since) = &window.since {
-            query.push(("since", since));
-        }
-        if let Some(until) = &window.until {
-            query.push(("until", until));
-        }
         let response = self
-            .get(&path, &query)
+            .get(path, query)
             .send()
             .await
             .map_err(|e| ProviderError::Request(e.to_string()))?;
@@ -91,6 +98,35 @@ impl GitHubProvider {
             .json::<Vec<Value>>()
             .await
             .map_err(|e| ProviderError::Response(e.to_string()))
+    }
+
+    /// Fetch commit-list pages up to the explicit bound.
+    ///
+    /// The first page carries the same query as before (`per_page`, `since`,
+    /// `until`); later pages add `page=N`. Traversal stops early when a page is
+    /// empty or shorter than the requested `per_page`.
+    async fn fetch_commits_pages(
+        &self,
+        repo: &RepoRef,
+        window: &TimeWindow,
+        pages: PageLimit,
+    ) -> Result<Vec<Value>, ProviderError> {
+        let path = format!("/repos/{}/commits", repo.full_name());
+        let mut out = Vec::new();
+        for page in 1..=pages.max_pages() {
+            let mut query: Vec<(&str, String)> = vec![("per_page", PER_PAGE.to_string())];
+            push_window_query(&mut query, window);
+            if page > 1 {
+                query.push(("page", page.to_string()));
+            }
+            let values = self.fetch_page(&path, &query).await?;
+            let received = values.len();
+            out.extend(values);
+            if received < PER_PAGE as usize {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     async fn fetch_commit_stats(
@@ -117,52 +153,59 @@ impl GitHubProvider {
         parse_commit_stats(&value, sha)
     }
 
-    /// Enumerate the repository's pull requests (all states, first page).
-    async fn fetch_pull_numbers(&self, repo: &RepoRef) -> Result<Vec<u64>, ProviderError> {
+    /// Enumerate the repository's pull requests (all states) up to the bound.
+    async fn fetch_pull_numbers(
+        &self,
+        repo: &RepoRef,
+        pages: PageLimit,
+    ) -> Result<Vec<u64>, ProviderError> {
         let path = format!("/repos/{}/pulls", repo.full_name());
-        let response = self
-            .get(&path, &[("state", "all"), ("per_page", "100")])
-            .send()
-            .await
-            .map_err(|e| ProviderError::Request(e.to_string()))?;
-        if !response.status().is_success() {
-            return Err(ProviderError::Request(format!(
-                "GET {path} -> {}",
-                response.status()
-            )));
+        let mut numbers = Vec::new();
+        for page in 1..=pages.max_pages() {
+            let mut query: Vec<(&str, String)> = vec![
+                ("state", "all".to_string()),
+                ("per_page", PER_PAGE.to_string()),
+            ];
+            if page > 1 {
+                query.push(("page", page.to_string()));
+            }
+            let values = self.fetch_page(&path, &query).await?;
+            let received = values.len();
+            numbers.extend(
+                values
+                    .iter()
+                    .filter_map(|v| v.get("number").and_then(Value::as_u64)),
+            );
+            if received < PER_PAGE as usize {
+                break;
+            }
         }
-        let values = response
-            .json::<Vec<Value>>()
-            .await
-            .map_err(|e| ProviderError::Response(e.to_string()))?;
-        Ok(values
-            .iter()
-            .filter_map(|v| v.get("number").and_then(Value::as_u64))
-            .collect())
+        Ok(numbers)
     }
 
-    /// Fetch the review collection of one numbered pull request.
+    /// Fetch the review collection of one numbered pull request, up to the
+    /// bound and stopping early on a short page.
     async fn fetch_pr_reviews(
         &self,
         repo: &RepoRef,
         pull_number: u64,
+        pages: PageLimit,
     ) -> Result<Vec<Value>, ProviderError> {
         let path = format!("/repos/{}/pulls/{pull_number}/reviews", repo.full_name());
-        let response = self
-            .get(&path, &[("per_page", "100")])
-            .send()
-            .await
-            .map_err(|e| ProviderError::Request(e.to_string()))?;
-        if !response.status().is_success() {
-            return Err(ProviderError::Request(format!(
-                "GET {path} -> {}",
-                response.status()
-            )));
+        let mut out = Vec::new();
+        for page in 1..=pages.max_pages() {
+            let mut query: Vec<(&str, String)> = vec![("per_page", PER_PAGE.to_string())];
+            if page > 1 {
+                query.push(("page", page.to_string()));
+            }
+            let values = self.fetch_page(&path, &query).await?;
+            let received = values.len();
+            out.extend(values);
+            if received < PER_PAGE as usize {
+                break;
+            }
         }
-        response
-            .json::<Vec<Value>>()
-            .await
-            .map_err(|e| ProviderError::Response(e.to_string()))
+        Ok(out)
     }
 }
 
@@ -277,8 +320,9 @@ impl ContributionProvider for GitHubProvider {
         &self,
         repos: &[RepoRef],
         window: &TimeWindow,
+        pages: PageLimit,
     ) -> Result<Vec<ContributorSummary>, ProviderError> {
-        let commits = self.commits(repos, window).await?;
+        let commits = self.commits(repos, window, pages).await?;
         let mut counts: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
         for commit in commits {
             if let Some(login) = commit.author {
@@ -298,10 +342,11 @@ impl ContributionProvider for GitHubProvider {
         &self,
         repos: &[RepoRef],
         window: &TimeWindow,
+        pages: PageLimit,
     ) -> Result<Vec<CommitSummary>, ProviderError> {
         let mut out = Vec::new();
         for repo in repos {
-            for value in self.fetch_commits_page(repo, window).await? {
+            for value in self.fetch_commits_pages(repo, window, pages).await? {
                 if let Some(commit) = parse_commit(&value) {
                     out.push(commit);
                 }
@@ -314,10 +359,11 @@ impl ContributionProvider for GitHubProvider {
         &self,
         repos: &[RepoRef],
         window: &TimeWindow,
+        pages: PageLimit,
     ) -> Result<LinesChanged, ProviderError> {
         let mut totals = LinesChanged::default();
         for repo in repos {
-            for commit in self.fetch_commits_page(repo, window).await? {
+            for commit in self.fetch_commits_pages(repo, window, pages).await? {
                 let sha = parse_commit_sha(&commit)?;
                 let (added, removed) = self.fetch_commit_stats(repo, sha).await?;
                 totals.added = totals.added.checked_add(added).ok_or_else(|| {
@@ -335,11 +381,12 @@ impl ContributionProvider for GitHubProvider {
         &self,
         repos: &[RepoRef],
         _window: &TimeWindow,
+        pages: PageLimit,
     ) -> Result<Vec<ReviewSummary>, ProviderError> {
         let mut out = Vec::new();
         for repo in repos {
-            for pull_number in self.fetch_pull_numbers(repo).await? {
-                for value in self.fetch_pr_reviews(repo, pull_number).await? {
+            for pull_number in self.fetch_pull_numbers(repo, pages).await? {
+                for value in self.fetch_pr_reviews(repo, pull_number, pages).await? {
                     if let Some(review) = parse_review(&value, pull_number) {
                         out.push(review);
                     }
@@ -618,7 +665,7 @@ mod tests {
 
         assert_eq!(
             provider
-                .lines_changed(&[], &TimeWindow::unbounded())
+                .lines_changed(&[], &TimeWindow::unbounded(), PageLimit::default())
                 .await
                 .expect("empty repository set"),
             LinesChanged::default()
@@ -627,7 +674,11 @@ mod tests {
 
         assert_eq!(
             provider
-                .lines_changed(&[RepoRef::new("acme", "widget")], &TimeWindow::unbounded())
+                .lines_changed(
+                    &[RepoRef::new("acme", "widget")],
+                    &TimeWindow::unbounded(),
+                    PageLimit::default()
+                )
                 .await
                 .expect("empty commit page"),
             LinesChanged::default()
@@ -684,6 +735,7 @@ mod tests {
                         RepoRef::new("acme", "other")
                     ],
                     &window,
+                    PageLimit::default(),
                 )
                 .await
                 .expect("aggregate stats"),
@@ -732,7 +784,11 @@ mod tests {
             let provider = GitHubProvider::with_api_base(None, base).expect("provider");
             assert!(matches!(
                 provider
-                    .lines_changed(&[RepoRef::new("acme", "widget")], &TimeWindow::unbounded())
+                    .lines_changed(
+                        &[RepoRef::new("acme", "widget")],
+                        &TimeWindow::unbounded(),
+                        PageLimit::default()
+                    )
                     .await,
                 Err(ProviderError::Response(_))
             ));
@@ -749,7 +805,11 @@ mod tests {
         let provider = GitHubProvider::with_api_base(None, base).expect("provider");
         assert!(matches!(
             provider
-                .lines_changed(&[RepoRef::new("acme", "widget")], &TimeWindow::unbounded())
+                .lines_changed(
+                    &[RepoRef::new("acme", "widget")],
+                    &TimeWindow::unbounded(),
+                    PageLimit::default()
+                )
                 .await,
             Err(ProviderError::Request(_))
         ));
@@ -767,7 +827,11 @@ mod tests {
         let provider = GitHubProvider::with_api_base(None, base).expect("provider");
         assert!(matches!(
             provider
-                .lines_changed(&[RepoRef::new("acme", "widget")], &TimeWindow::unbounded())
+                .lines_changed(
+                    &[RepoRef::new("acme", "widget")],
+                    &TimeWindow::unbounded(),
+                    PageLimit::default()
+                )
                 .await,
             Err(ProviderError::Request(_))
         ));
@@ -780,7 +844,11 @@ mod tests {
         let provider = GitHubProvider::with_api_base(None, base).expect("provider");
         assert!(matches!(
             provider
-                .lines_changed(&[RepoRef::new("acme", "widget")], &TimeWindow::unbounded())
+                .lines_changed(
+                    &[RepoRef::new("acme", "widget")],
+                    &TimeWindow::unbounded(),
+                    PageLimit::default()
+                )
                 .await,
             Err(ProviderError::Response(_))
         ));
@@ -797,7 +865,11 @@ mod tests {
         let provider = GitHubProvider::with_api_base(None, base).expect("provider");
         assert!(matches!(
             provider
-                .lines_changed(&[RepoRef::new("acme", "widget")], &TimeWindow::unbounded())
+                .lines_changed(
+                    &[RepoRef::new("acme", "widget")],
+                    &TimeWindow::unbounded(),
+                    PageLimit::default()
+                )
                 .await,
             Err(ProviderError::Response(_))
         ));
@@ -828,7 +900,11 @@ mod tests {
             let (base, _) = spawn_loopback_with_responses(routes);
             let provider = GitHubProvider::with_api_base(None, base).expect("provider");
             match provider
-                .lines_changed(&[RepoRef::new("acme", "widget")], &TimeWindow::unbounded())
+                .lines_changed(
+                    &[RepoRef::new("acme", "widget")],
+                    &TimeWindow::unbounded(),
+                    PageLimit::default(),
+                )
                 .await
             {
                 Err(ProviderError::Response(message)) => {
@@ -862,7 +938,11 @@ mod tests {
         let base = spawn_loopback(routes);
         let provider = GitHubProvider::with_api_base(None, base).expect("provider");
         let reviews = provider
-            .reviews(&[RepoRef::new("acme", "widget")], &TimeWindow::unbounded())
+            .reviews(
+                &[RepoRef::new("acme", "widget")],
+                &TimeWindow::unbounded(),
+                PageLimit::default(),
+            )
             .await
             .expect("reviews");
         assert_eq!(reviews.len(), 2);
@@ -900,7 +980,11 @@ mod tests {
         let base = spawn_loopback(routes);
         let provider = GitHubProvider::with_api_base(None, base).expect("provider");
         let contributors = provider
-            .contributors(&[RepoRef::new("acme", "widget")], &TimeWindow::unbounded())
+            .contributors(
+                &[RepoRef::new("acme", "widget")],
+                &TimeWindow::unbounded(),
+                PageLimit::default(),
+            )
             .await
             .expect("contributors");
         assert_eq!(
@@ -917,7 +1001,11 @@ mod tests {
             ]
         );
         let commits = provider
-            .commits(&[RepoRef::new("acme", "widget")], &TimeWindow::unbounded())
+            .commits(
+                &[RepoRef::new("acme", "widget")],
+                &TimeWindow::unbounded(),
+                PageLimit::default(),
+            )
             .await
             .expect("commits");
         assert_eq!(commits.len(), 4);
@@ -925,5 +1013,326 @@ mod tests {
             commits[3].author, None,
             "unattributed commit stays unattributed"
         );
+    }
+
+    /// Loopback fixture server whose response is decided by a closure over the
+    /// complete request target (path and query string). Records every target.
+    fn spawn_loopback_handler<F>(
+        handler: F,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>)
+    where
+        F: Fn(&str) -> (u16, String) + Send + 'static,
+    {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let addr = listener.local_addr().expect("loopback addr");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&requests);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else {
+                    continue;
+                };
+                let Ok(reader) = stream.try_clone() else {
+                    continue;
+                };
+                let mut reader = BufReader::new(reader);
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).is_err() {
+                    continue;
+                }
+                let target = request_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_string();
+                captured
+                    .lock()
+                    .expect("request capture lock")
+                    .push(target.clone());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() || line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                }
+                let (status, body) = handler(&target);
+                let reason = match status {
+                    200 => "OK",
+                    404 => "Not Found",
+                    500 => "Internal Server Error",
+                    _ => "Fixture Response",
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (format!("http://{addr}"), requests)
+    }
+
+    /// The `page` query value a captured request carries (1 when absent).
+    fn query_page(target: &str) -> u32 {
+        reqwest::Url::parse(&format!("http://fixture{target}"))
+            .expect("captured request target")
+            .query_pairs()
+            .find(|(key, _)| key == "page")
+            .and_then(|(_, value)| value.parse().ok())
+            .unwrap_or(1)
+    }
+
+    /// A commit-list page body with `count` entries sharing one login.
+    fn commit_page(count: usize, prefix: &str, login: &str) -> String {
+        let entries: Vec<Value> = (0..count)
+            .map(|index| {
+                json!({
+                    "sha": format!("{prefix}{index:03}"),
+                    "author": { "login": login },
+                    "commit": { "message": "feat: paged work" }
+                })
+            })
+            .collect();
+        json!(entries).to_string()
+    }
+
+    /// A commit-list page body with `count` synthetic 40-hex SHAs.
+    fn sha_page(count: usize, offset: usize) -> String {
+        let entries: Vec<Value> = (offset..offset + count)
+            .map(|index| json!({ "sha": format!("{index:040x}") }))
+            .collect();
+        json!(entries).to_string()
+    }
+
+    #[tokio::test]
+    async fn commits_default_bound_keeps_a_single_page_request() {
+        let full_first_page = commit_page(100, "a", "shiv");
+        let (base, requests) = spawn_loopback_handler(move |_| (200, full_first_page.clone()));
+        let provider = GitHubProvider::with_api_base(None, base).expect("provider");
+        let commits = provider
+            .commits(
+                &[RepoRef::new("acme", "widget")],
+                &TimeWindow::unbounded(),
+                PageLimit::default(),
+            )
+            .await
+            .expect("commits");
+        assert_eq!(commits.len(), 100, "default bound stays at one page");
+        let captured = requests.lock().expect("request capture lock").clone();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(query_page(&captured[0]), 1);
+        assert!(captured[0].starts_with("/repos/acme/widget/commits?per_page=100"));
+    }
+
+    #[tokio::test]
+    async fn commits_traverse_pages_up_to_bound_and_stop_early() {
+        let (base, requests) = spawn_loopback_handler(move |target| match query_page(target) {
+            1 => (200, commit_page(100, "a", "shiv")),
+            2 => (200, commit_page(2, "b", "alice")),
+            _ => (404, r#"{"message":"Not Found"}"#.to_string()),
+        });
+        let provider = GitHubProvider::with_api_base(None, base).expect("provider");
+        let commits = provider
+            .commits(
+                &[RepoRef::new("acme", "widget")],
+                &TimeWindow::unbounded(),
+                PageLimit::new(5).expect("bound"),
+            )
+            .await
+            .expect("commits");
+        assert_eq!(commits.len(), 102);
+        let captured = requests.lock().expect("request capture lock").clone();
+        assert_eq!(captured.len(), 2, "short second page stops traversal");
+        assert_eq!(query_page(&captured[0]), 1);
+        assert_eq!(query_page(&captured[1]), 2);
+        assert!(captured[1].contains("per_page=100"));
+    }
+
+    #[tokio::test]
+    async fn commits_stop_on_an_empty_final_page() {
+        let (base, requests) = spawn_loopback_handler(move |target| match query_page(target) {
+            1 => (200, commit_page(100, "a", "shiv")),
+            _ => (200, "[]".to_string()),
+        });
+        let provider = GitHubProvider::with_api_base(None, base).expect("provider");
+        let commits = provider
+            .commits(
+                &[RepoRef::new("acme", "widget")],
+                &TimeWindow::unbounded(),
+                PageLimit::new(4).expect("bound"),
+            )
+            .await
+            .expect("commits");
+        assert_eq!(commits.len(), 100);
+        let captured = requests.lock().expect("request capture lock").clone();
+        assert_eq!(captured.len(), 2, "empty page 2 ends traversal");
+        assert_eq!(query_page(&captured[1]), 2);
+    }
+
+    #[tokio::test]
+    async fn contributors_aggregate_across_pages() {
+        let (base, _requests) = spawn_loopback_handler(move |target| match query_page(target) {
+            1 => (200, commit_page(100, "a", "shiv")),
+            2 => (200, commit_page(1, "b", "alice")),
+            _ => (404, r#"{"message":"Not Found"}"#.to_string()),
+        });
+        let provider = GitHubProvider::with_api_base(None, base).expect("provider");
+        let contributors = provider
+            .contributors(
+                &[RepoRef::new("acme", "widget")],
+                &TimeWindow::unbounded(),
+                PageLimit::new(2).expect("bound"),
+            )
+            .await
+            .expect("contributors");
+        assert_eq!(
+            contributors,
+            vec![
+                ContributorSummary {
+                    login: "alice".into(),
+                    commit_count: 1,
+                },
+                ContributorSummary {
+                    login: "shiv".into(),
+                    commit_count: 100,
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn lines_changed_aggregates_across_commit_pages() {
+        let (base, requests) = spawn_loopback_handler(move |target| {
+            if let Some(rest) = target.strip_prefix("/repos/acme/widget/commits/") {
+                let sha = rest.split('?').next().unwrap_or_default();
+                assert_eq!(sha.len(), 40, "fixture detail routes only carry SHAs");
+                return (200, commit_detail(1, 2));
+            }
+            match query_page(target) {
+                1 => (200, sha_page(100, 0)),
+                2 => (200, sha_page(1, 100)),
+                _ => (404, r#"{"message":"Not Found"}"#.to_string()),
+            }
+        });
+        let provider = GitHubProvider::with_api_base(None, base).expect("provider");
+        let totals = provider
+            .lines_changed(
+                &[RepoRef::new("acme", "widget")],
+                &TimeWindow::unbounded(),
+                PageLimit::new(2).expect("bound"),
+            )
+            .await
+            .expect("aggregate stats across pages");
+        assert_eq!(
+            totals,
+            LinesChanged {
+                added: 101,
+                removed: 202,
+            }
+        );
+        let captured = requests.lock().expect("request capture lock").clone();
+        assert_eq!(captured.len(), 2 + 101);
+    }
+
+    #[tokio::test]
+    async fn reviews_traverse_review_pages_and_stop_early() {
+        let first_review_page: Vec<Value> = (0..100)
+            .map(|index| {
+                json!({
+                    "state": "APPROVED",
+                    "user": { "login": format!("reviewer{index}") },
+                })
+            })
+            .collect();
+        let first_review_page = json!(first_review_page).to_string();
+        let second_review_page = json!([{
+            "state": "COMMENTED",
+            "user": { "login": "late" },
+        }])
+        .to_string();
+        let (base, requests) = spawn_loopback_handler(move |target| {
+            if target.starts_with("/repos/acme/widget/pulls/1/reviews") {
+                return match query_page(target) {
+                    1 => (200, first_review_page.clone()),
+                    2 => (200, second_review_page.clone()),
+                    _ => (404, r#"{"message":"Not Found"}"#.to_string()),
+                };
+            }
+            (200, r#"[{"number": 1}]"#.to_string())
+        });
+        let provider = GitHubProvider::with_api_base(None, base).expect("provider");
+        let reviews = provider
+            .reviews(
+                &[RepoRef::new("acme", "widget")],
+                &TimeWindow::unbounded(),
+                PageLimit::new(3).expect("bound"),
+            )
+            .await
+            .expect("reviews");
+        assert_eq!(reviews.len(), 101);
+        assert_eq!(reviews[100].reviewer, "late");
+        let captured = requests.lock().expect("request capture lock").clone();
+        assert_eq!(captured.len(), 3, "pull page plus two review pages");
+        let review_targets: Vec<&String> = captured
+            .iter()
+            .filter(|target| target.contains("/pulls/1/reviews"))
+            .collect();
+        assert_eq!(review_targets.len(), 2);
+        assert_eq!(query_page(review_targets[0]), 1);
+        assert_eq!(query_page(review_targets[1]), 2);
+    }
+
+    #[tokio::test]
+    async fn pull_number_pagination_traverses_pull_pages() {
+        let (base, requests) = spawn_loopback_handler(move |target| match query_page(target) {
+            1 => (
+                200,
+                json!((1..=100)
+                    .map(|n| json!({ "number": n }))
+                    .collect::<Vec<_>>())
+                .to_string(),
+            ),
+            2 => (200, r#"[{"number": 101}]"#.to_string()),
+            _ => (404, r#"{"message":"Not Found"}"#.to_string()),
+        });
+        let provider = GitHubProvider::with_api_base(None, base).expect("provider");
+        let numbers = provider
+            .fetch_pull_numbers(
+                &RepoRef::new("acme", "widget"),
+                PageLimit::new(2).expect("bound"),
+            )
+            .await
+            .expect("pull numbers");
+        assert_eq!(numbers.len(), 101);
+        assert_eq!(numbers[100], 101);
+        assert_eq!(requests.lock().expect("request capture lock").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn later_page_failures_surface_typed_provider_errors() {
+        for (status, body) in [(500u16, "{}".to_string()), (200u16, "not-json".to_string())] {
+            let (base, _requests) =
+                spawn_loopback_handler(move |target| match query_page(target) {
+                    1 => (200, commit_page(100, "a", "shiv")),
+                    _ => (status, body.clone()),
+                });
+            let provider = GitHubProvider::with_api_base(None, base).expect("provider");
+            let result = provider
+                .commits(
+                    &[RepoRef::new("acme", "widget")],
+                    &TimeWindow::unbounded(),
+                    PageLimit::new(2).expect("bound"),
+                )
+                .await;
+            match result {
+                Err(ProviderError::Request(_)) if status == 500 => {}
+                Err(ProviderError::Response(_)) if status == 200 => {}
+                other => panic!("expected typed provider error for status {status}, got {other:?}"),
+            }
+        }
     }
 }
