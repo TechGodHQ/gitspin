@@ -21,6 +21,7 @@ path = "src/bin/gitspin-http.rs"
 [dependencies]
 gitspin-core = { workspace = true }
 gitspin-github = { workspace = true }
+gitspin-forgejo = { workspace = true }
 # Hydra projection lives in crates/gitspin-codegen (pinned hydra-core +
 # hydra-codegen at tag v0.3.0); generated artifacts are committed under
 # generated/ and gated by `check` in CI.

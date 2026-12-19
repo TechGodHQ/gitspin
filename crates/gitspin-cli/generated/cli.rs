@@ -46,7 +46,7 @@ pub struct ProviderInfoArgs {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Args)]
 pub struct ListContributorsArgs {
-    /// Provider id (github; gitlab and forgejo deferred).
+    /// Provider id; must match the configured adapter.
     #[arg(long)]
     pub provider: String,
     /// Repository owner or namespace.
@@ -65,7 +65,7 @@ pub struct ListContributorsArgs {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Args)]
 pub struct ListCommitsArgs {
-    /// Provider id (github; gitlab and forgejo deferred).
+    /// Provider id; must match the configured adapter.
     #[arg(long)]
     pub provider: String,
     /// Repository owner or namespace.
@@ -84,7 +84,7 @@ pub struct ListCommitsArgs {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Args)]
 pub struct LinesChangedArgs {
-    /// Provider id (github; gitlab and forgejo deferred).
+    /// Provider id; must match the configured adapter.
     #[arg(long)]
     pub provider: String,
     /// Repository owner or namespace.
@@ -103,7 +103,7 @@ pub struct LinesChangedArgs {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Args)]
 pub struct ListReviewsArgs {
-    /// Provider id (github; gitlab and forgejo deferred).
+    /// Provider id; must match the configured adapter.
     #[arg(long)]
     pub provider: String,
     /// Repository owner or namespace.

@@ -17,7 +17,7 @@ operations:
     output_type: Vec<ContributorSummary>
     parameters:
       - name: provider
-        description: Provider id (github; gitlab and forgejo deferred).
+        description: Provider id; must match the configured adapter.
         type: string
         required: true
         location: query
@@ -50,7 +50,7 @@ operations:
     output_type: Vec<CommitSummary>
     parameters:
       - name: provider
-        description: Provider id (github; gitlab and forgejo deferred).
+        description: Provider id; must match the configured adapter.
         type: string
         required: true
         location: query
@@ -83,7 +83,7 @@ operations:
     output_type: LinesChanged
     parameters:
       - name: provider
-        description: Provider id (github; gitlab and forgejo deferred).
+        description: Provider id; must match the configured adapter.
         type: string
         required: true
         location: query
@@ -116,7 +116,7 @@ operations:
     output_type: Vec<ReviewSummary>
     parameters:
       - name: provider
-        description: Provider id (github; gitlab and forgejo deferred).
+        description: Provider id; must match the configured adapter.
         type: string
         required: true
         location: query

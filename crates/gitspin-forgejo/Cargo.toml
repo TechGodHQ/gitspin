@@ -1,0 +1,20 @@
+[package]
+name = "gitspin-forgejo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Forgejo adapter for gitspin: read-only REST implementation of ContributionProvider."
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+gitspin-core = { workspace = true }
+async-trait = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

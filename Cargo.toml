@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/gitspin-core",
     "crates/gitspin-github",
+    "crates/gitspin-forgejo",
     "crates/gitspin-cli",
     "crates/gitspin-codegen",
 ]
@@ -16,6 +17,7 @@ repository = "https://github.com/TechGodHQ/gitspin"
 [workspace.dependencies]
 gitspin-core = { path = "crates/gitspin-core" }
 gitspin-github = { path = "crates/gitspin-github" }
+gitspin-forgejo = { path = "crates/gitspin-forgejo" }
 # Hydra is the sole projection mechanism (CLI/HTTP/MCP). Pinned to the
 # immutable published v0.3.0 tag.
 hydra-core = { git = "https://github.com/TechGodHQ/hydra", tag = "v0.3.0" }
