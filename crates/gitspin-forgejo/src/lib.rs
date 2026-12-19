@@ -1,7 +1,7 @@
 //! Forgejo (Gitea-compatible) adapter: read-only REST implementation of
 //! `ContributionProvider`.
 //!
-//! One adapter over a configurable Forgejo/Gitea instance base URL. Reads
+//! One adapter over a configurable Forgejo/Gitea API v1 base URL. Reads
 //! commits, contributor totals, PR reviews and line statistics; every parser
 //! is exercised offline against native response shapes, and the transport
 //! paths are exercised against a loopback fixture server.
@@ -33,8 +33,12 @@ pub struct ForgejoProvider {
 }
 
 impl ForgejoProvider {
-    /// Build a provider for the Forgejo (or Gitea) instance at `api_base`
-    /// with an optional caller-supplied access token.
+    /// Build a provider for the Forgejo (or Gitea) REST API v1 root at
+    /// `api_base` with an optional caller-supplied access token.
+    ///
+    /// `api_base` is the API root and must include the `/api/v1` prefix
+    /// (for example `https://git.example.org/api/v1`); a trailing slash is
+    /// ignored.
     ///
     /// # Errors
     /// When the HTTP client cannot be constructed.
@@ -855,6 +859,22 @@ mod tests {
             .expect("empty")
             .is_empty());
         assert!(requests.lock().expect("request capture lock").is_empty());
+    }
+
+    #[test]
+    fn documented_api_root_yields_exact_api_v1_request_path() {
+        // Pin the documented config shape: `base_url` is the API v1 root,
+        // including the `/api/v1` prefix, so request paths resolve under it.
+        let provider =
+            ForgejoProvider::new("https://git.example.org/api/v1", None).expect("provider");
+        let request = provider
+            .get("/repos/acme/widget/commits", &[])
+            .build()
+            .expect("request");
+        assert_eq!(
+            request.url().as_str(),
+            "https://git.example.org/api/v1/repos/acme/widget/commits"
+        );
     }
 
     #[test]

@@ -17,8 +17,8 @@ pub enum ProviderConfig {
     GitLab,
     /// Forgejo adapter (implemented, read-only REST).
     Forgejo {
-        /// Base URL of the Forgejo/Gitea instance (for example
-        /// `https://git.example.org`).
+        /// Base URL of the Forgejo/Gitea REST API v1 root, including the
+        /// `/api/v1` prefix (for example `https://git.example.org/api/v1`).
         base_url: String,
         /// Access token supplied by the caller; when absent, unauthenticated
         /// requests only. No default credential source is consulted.
@@ -83,7 +83,7 @@ mod tests {
         assert_eq!(ProviderConfig::GitLab.name(), "gitlab");
         assert_eq!(
             ProviderConfig::Forgejo {
-                base_url: "https://git.example.org".into(),
+                base_url: "https://git.example.org/api/v1".into(),
                 token: None,
             }
             .name(),
@@ -95,7 +95,7 @@ mod tests {
     fn forgejo_config_roundtrip() {
         let cfg = GitspinConfig {
             provider: ProviderConfig::Forgejo {
-                base_url: "https://git.example.org".into(),
+                base_url: "https://git.example.org/api/v1".into(),
                 token: Some("test-token".into()),
             },
             repos: vec![RepoRef::new("acme", "widget")],

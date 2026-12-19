@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn config_selects_forgejo_adapter() {
         let state = AppState::from_config(&ProviderConfig::Forgejo {
-            base_url: "http://127.0.0.1:1".into(),
+            base_url: "http://127.0.0.1:1/api/v1".into(),
             token: None,
         })
         .expect("forgejo adapter");
