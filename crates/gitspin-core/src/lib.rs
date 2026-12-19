@@ -1,7 +1,7 @@
 //! gitspin-core: the provider-agnostic domain model.
 //!
 //! Nothing here knows about a specific git forge. Concrete adapters
-//! (GitHub today; GitLab, Forgejo deferred) implement [`provider::ContributionProvider`].
+//! (GitHub and Forgejo; GitLab deferred) implement [`provider::ContributionProvider`].
 
 pub mod config;
 pub mod provider;
