@@ -267,6 +267,151 @@ pub fn normalize_review_state(state: &str) -> String {
     }
 }
 
+/// A [`TimeWindow`] resolved to nanoseconds since the Unix epoch.
+struct WindowBounds {
+    since: Option<i128>,
+    until: Option<i128>,
+}
+
+impl WindowBounds {
+    fn resolve(window: &TimeWindow) -> Result<Self, ProviderError> {
+        let since = match window.since.as_deref() {
+            Some(raw) => Some(parse_rfc3339_nanos(raw).ok_or_else(|| {
+                ProviderError::Response(format!("invalid since timestamp: {raw}"))
+            })?),
+            None => None,
+        };
+        let until = match window.until.as_deref() {
+            Some(raw) => Some(parse_rfc3339_nanos(raw).ok_or_else(|| {
+                ProviderError::Response(format!("invalid until timestamp: {raw}"))
+            })?),
+            None => None,
+        };
+        Ok(Self { since, until })
+    }
+
+    /// Inclusive `since`, exclusive `until`. A review without a parseable
+    /// `submitted_at` (pending) is outside any bounded window.
+    fn contains(&self, submitted_at: Option<&str>) -> bool {
+        if self.since.is_none() && self.until.is_none() {
+            return true;
+        }
+        let Some(stamp) = submitted_at.and_then(parse_rfc3339_nanos) else {
+            return false;
+        };
+        self.since.is_none_or(|since| stamp >= since)
+            && self.until.is_none_or(|until| stamp < until)
+    }
+}
+
+/// Parse an RFC 3339 timestamp into nanoseconds since the Unix epoch.
+///
+/// UTC (`Z`/`z`) and numeric `±HH:MM` offsets are accepted, with optional
+/// fractional seconds up to nanosecond precision. Returns `None` for anything
+/// that is not a valid timestamp.
+fn parse_rfc3339_nanos(value: &str) -> Option<i128> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 20
+        || bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || (bytes.get(10) != Some(&b'T') && bytes.get(10) != Some(&b't'))
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return None;
+    }
+    let year = i32::try_from(parse_digits(bytes, 0, 4)?).ok()?;
+    let month = parse_digits(bytes, 5, 2)?;
+    let day = parse_digits(bytes, 8, 2)?;
+    let hour = parse_digits(bytes, 11, 2)?;
+    let minute = parse_digits(bytes, 14, 2)?;
+    let second = parse_digits(bytes, 17, 2)?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+
+    let mut index = 19;
+    let mut fraction_nanos: i128 = 0;
+    if bytes.get(index) == Some(&b'.') {
+        index += 1;
+        let start = index;
+        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+            index += 1;
+        }
+        let digits = index - start;
+        if digits == 0 || digits > 9 {
+            return None;
+        }
+        let mut fraction: i128 = 0;
+        for &digit in &bytes[start..index] {
+            fraction = fraction * 10 + i128::from(digit - b'0');
+        }
+        fraction_nanos = fraction * 10_i128.pow(u32::try_from(9 - digits).ok()?);
+    }
+
+    let offset_seconds = match bytes.get(index)? {
+        b'Z' | b'z' => {
+            index += 1;
+            0
+        }
+        b'+' | b'-' => {
+            if bytes.get(index + 3) != Some(&b':') {
+                return None;
+            }
+            let sign = if bytes[index] == b'-' { -1 } else { 1 };
+            let offset_hour = i32::try_from(parse_digits(bytes, index + 1, 2)?).ok()?;
+            let offset_minute = i32::try_from(parse_digits(bytes, index + 4, 2)?).ok()?;
+            if offset_hour > 23 || offset_minute > 59 {
+                return None;
+            }
+            index += 6;
+            sign * (offset_hour * 3_600 + offset_minute * 60)
+        }
+        _ => return None,
+    };
+    if index != bytes.len() {
+        return None;
+    }
+
+    let days = days_from_civil(year, month, day);
+    let seconds = i128::from(days) * 86_400
+        + i128::from(hour) * 3_600
+        + i128::from(minute) * 60
+        + i128::from(second)
+        - i128::from(offset_seconds);
+    Some(seconds * 1_000_000_000 + fraction_nanos)
+}
+
+fn parse_digits(bytes: &[u8], start: usize, len: usize) -> Option<u32> {
+    let mut value = 0_u32;
+    for &byte in bytes.get(start..start + len)? {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value * 10 + u32::from(byte - b'0');
+    }
+    Some(value)
+}
+
+/// Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm).
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let year = i64::from(year);
+    let month = i64::from(month);
+    let day = i64::from(day);
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month_prime = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
 #[async_trait]
 impl ContributionProvider for GitHubProvider {
     fn name(&self) -> &'static str {
@@ -334,14 +479,17 @@ impl ContributionProvider for GitHubProvider {
     async fn reviews(
         &self,
         repos: &[RepoRef],
-        _window: &TimeWindow,
+        window: &TimeWindow,
     ) -> Result<Vec<ReviewSummary>, ProviderError> {
+        let bounds = WindowBounds::resolve(window)?;
         let mut out = Vec::new();
         for repo in repos {
             for pull_number in self.fetch_pull_numbers(repo).await? {
                 for value in self.fetch_pr_reviews(repo, pull_number).await? {
                     if let Some(review) = parse_review(&value, pull_number) {
-                        out.push(review);
+                        if bounds.contains(review.submitted_at.as_deref()) {
+                            out.push(review);
+                        }
                     }
                 }
             }
@@ -430,6 +578,27 @@ mod tests {
             "changes_requested"
         );
         assert_eq!(normalize_review_state("UNKNOWN"), "unknown");
+    }
+
+    #[test]
+    fn rfc3339_parser_normalizes_offsets_and_fractions() {
+        assert_eq!(parse_rfc3339_nanos("1970-01-01T00:00:00Z"), Some(0));
+        let utc = parse_rfc3339_nanos("2026-01-01T00:00:00Z").expect("utc timestamp");
+        assert_eq!(utc, 1_767_225_600 * 1_000_000_000);
+        assert_eq!(
+            parse_rfc3339_nanos("2026-01-01T05:30:00+05:30").expect("positive offset"),
+            utc
+        );
+        assert_eq!(
+            parse_rfc3339_nanos("2025-12-31T19:00:00-05:00").expect("negative offset"),
+            utc
+        );
+        let half = parse_rfc3339_nanos("2026-01-01T00:00:00.5Z").expect("fractional timestamp");
+        assert_eq!(half - utc, 500_000_000);
+        assert!(parse_rfc3339_nanos("2026-01-01").is_none());
+        assert!(parse_rfc3339_nanos("2026-13-01T00:00:00Z").is_none());
+        assert!(parse_rfc3339_nanos("2026-01-01T00:00:00").is_none());
+        assert!(parse_rfc3339_nanos("not-a-timestamp").is_none());
     }
 
     #[test]
@@ -872,6 +1041,57 @@ mod tests {
         assert_eq!(reviews[1].pr_number, 7);
         assert_eq!(reviews[1].reviewer, "bob");
         assert_eq!(reviews[1].state, "changes_requested");
+    }
+
+    #[tokio::test]
+    async fn reviews_filter_to_window_inclusive_since_exclusive_until() {
+        let routes = vec![
+            (
+                "/repos/acme/widget/pulls".to_string(),
+                r#"[{"number": 1}]"#.to_string(),
+            ),
+            (
+                "/repos/acme/widget/pulls/1/reviews".to_string(),
+                json!([
+                    {"state": "APPROVED", "user": {"login": "before"}, "submitted_at": "2025-12-31T23:59:59Z"},
+                    {"state": "APPROVED", "user": {"login": "at-since"}, "submitted_at": "2026-01-01T00:00:00Z"},
+                    {"state": "COMMENTED", "user": {"login": "inside"}, "submitted_at": "2026-01-15T12:00:00Z"},
+                    {"state": "APPROVED", "user": {"login": "at-until"}, "submitted_at": "2026-02-01T00:00:00Z"},
+                    {"state": "CHANGES_REQUESTED", "user": {"login": "after"}, "submitted_at": "2026-02-01T00:00:01Z"},
+                    {"state": "PENDING", "user": {"login": "pending"}}
+                ])
+                .to_string(),
+            ),
+        ];
+        let base = spawn_loopback(routes);
+        let provider = GitHubProvider::with_api_base(None, base).expect("provider");
+        let window = TimeWindow {
+            since: Some("2026-01-01T00:00:00Z".into()),
+            until: Some("2026-02-01T00:00:00Z".into()),
+        };
+        let reviews = provider
+            .reviews(&[RepoRef::new("acme", "widget")], &window)
+            .await
+            .expect("reviews");
+        let reviewers: Vec<&str> = reviews
+            .iter()
+            .map(|review| review.reviewer.as_str())
+            .collect();
+        assert_eq!(reviewers, vec!["at-since", "inside"]);
+    }
+
+    #[tokio::test]
+    async fn reviews_reject_invalid_window_timestamp_without_network() {
+        let provider = GitHubProvider::with_api_base(None, "http://127.0.0.1:9".to_string())
+            .expect("provider");
+        let window = TimeWindow {
+            since: Some("not-a-timestamp".into()),
+            until: None,
+        };
+        match provider.reviews(&[], &window).await {
+            Err(ProviderError::Response(message)) => assert!(message.contains("since")),
+            other => panic!("expected invalid since error, got {other:?}"),
+        }
     }
 
     #[tokio::test]
