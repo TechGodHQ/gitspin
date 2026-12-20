@@ -258,6 +258,25 @@ pub async fn execute_operation_http(
     }
 }
 
+/// Build the provider configuration from the process environment.
+///
+/// GitHub credentials are read from `GITSPIN_GITHUB_TOKEN`, falling back to
+/// `GITHUB_TOKEN` when the former is unset or empty. With neither variable
+/// set, the GitHub provider stays unauthenticated (the default 60
+/// requests/hour, public repositories only). The token value is never logged.
+#[must_use]
+pub fn provider_config_from_env() -> ProviderConfig {
+    let token = std::env::var("GITSPIN_GITHUB_TOKEN")
+        .ok()
+        .filter(|token| !token.is_empty())
+        .or_else(|| {
+            std::env::var("GITHUB_TOKEN")
+                .ok()
+                .filter(|token| !token.is_empty())
+        });
+    ProviderConfig::GitHub { token }
+}
+
 /// Build the HTTP router for gitspin: the generated REST routes plus the
 /// generated MCP tools mounted at `/mcp`, all on one listener.
 ///
@@ -273,7 +292,7 @@ pub fn http_router(state: AppState) -> anyhow::Result<axum::Router> {
 /// # Errors
 /// Propagates listener/serve failures and MCP configuration errors.
 pub async fn run_http() -> anyhow::Result<()> {
-    let state = AppState::from_config(&ProviderConfig::default())
+    let state = AppState::from_config(&provider_config_from_env())
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let app = http_router(state)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8943").await?;
@@ -384,7 +403,7 @@ pub async fn run_cli() -> anyhow::Result<()> {
     }
 
     let cli = Cli::parse();
-    let state = AppState::from_config(&ProviderConfig::default())
+    let state = AppState::from_config(&provider_config_from_env())
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
 
     let operation = cli.command.operation_name();
@@ -744,5 +763,118 @@ mod tests {
         );
         assert_eq!(flattened.get("max_pages").map(String::as_str), Some("7"));
         assert!(!flattened.contains_key("since"));
+    }
+
+    /// Serializes tests that read or write the process environment, which is
+    /// global to the test binary.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn github_token(config: ProviderConfig) -> Option<String> {
+        match config {
+            ProviderConfig::GitHub { token } => token,
+            other => panic!("expected the GitHub provider config, got {other:?}"),
+        }
+    }
+
+    /// Serve exactly one HTTP request on a loopback socket, answering `[]`,
+    /// and report the `Authorization` header value the client sent, if any.
+    fn loopback_server() -> (String, std::thread::JoinHandle<Option<String>>) {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("loopback address");
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept request");
+            let mut buf = [0_u8; 8192];
+            let read = socket.read(&mut buf).expect("read request");
+            let request = String::from_utf8_lossy(&buf[..read]);
+            let authorization = request
+                .lines()
+                .find(|line| line.to_ascii_lowercase().starts_with("authorization:"))
+                .map(|line| line["authorization:".len()..].trim().to_string());
+            let body = "[]";
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .expect("write response");
+            socket.flush().expect("flush response");
+            authorization
+        });
+        (format!("http://{addr}"), server)
+    }
+
+    async fn loopback_authorization(token: Option<String>) -> Option<String> {
+        let (base, server) = loopback_server();
+        let provider =
+            gitspin_github::GitHubProvider::with_api_base(token, base).expect("provider");
+        let commits = provider
+            .commits(
+                &[RepoRef::new("owner", "repo")],
+                &TimeWindow {
+                    since: None,
+                    until: None,
+                },
+                PageLimit::default(),
+            )
+            .await
+            .expect("commits");
+        assert!(commits.is_empty());
+        server.join().expect("loopback server")
+    }
+
+    #[test]
+    fn env_precedence_prefers_gitspin_token_then_falls_back() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        std::env::set_var("GITSPIN_GITHUB_TOKEN", "preferred-token");
+        std::env::set_var("GITHUB_TOKEN", "fallback-token");
+        assert_eq!(
+            github_token(provider_config_from_env()).as_deref(),
+            Some("preferred-token")
+        );
+
+        std::env::set_var("GITSPIN_GITHUB_TOKEN", "");
+        assert_eq!(
+            github_token(provider_config_from_env()).as_deref(),
+            Some("fallback-token")
+        );
+
+        std::env::remove_var("GITSPIN_GITHUB_TOKEN");
+        std::env::remove_var("GITHUB_TOKEN");
+    }
+
+    #[tokio::test]
+    async fn env_token_is_sent_as_bearer_authorization() {
+        // Read the environment under the lock, then release it before any
+        // await: the token is captured into the provider, so the request
+        // cannot race with another test's environment edits.
+        let token = {
+            let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+            std::env::set_var("GITSPIN_GITHUB_TOKEN", "loopback-token");
+            std::env::remove_var("GITHUB_TOKEN");
+            github_token(provider_config_from_env())
+        };
+        assert_eq!(token.as_deref(), Some("loopback-token"));
+        assert_eq!(
+            loopback_authorization(token).await,
+            Some("Bearer loopback-token".to_string())
+        );
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        std::env::remove_var("GITSPIN_GITHUB_TOKEN");
+    }
+
+    #[tokio::test]
+    async fn no_env_token_stays_unauthenticated() {
+        let token = {
+            let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+            std::env::remove_var("GITSPIN_GITHUB_TOKEN");
+            std::env::remove_var("GITHUB_TOKEN");
+            github_token(provider_config_from_env())
+        };
+        assert!(token.is_none());
+        assert_eq!(loopback_authorization(token).await, None);
     }
 }
