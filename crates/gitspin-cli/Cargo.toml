@@ -22,8 +22,10 @@ path = "src/bin/gitspin-http.rs"
 gitspin-core = { workspace = true }
 gitspin-github = { workspace = true }
 # Hydra projection lives in crates/gitspin-codegen (pinned hydra-core +
-# hydra-codegen at tag v0.3.0); generated artifacts are committed under
-# generated/ and gated by `check` in CI.
+# hydra-codegen at tag v0.4.0); generated artifacts are committed under
+# generated/ and gated by `check` in CI. The MCP-over-HTTP runtime is served
+# at /mcp from the same router as the REST surface.
+hydra-mcp-http = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
 clap = { workspace = true }

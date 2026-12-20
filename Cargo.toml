@@ -17,9 +17,10 @@ repository = "https://github.com/TechGodHQ/gitspin"
 gitspin-core = { path = "crates/gitspin-core" }
 gitspin-github = { path = "crates/gitspin-github" }
 # Hydra is the sole projection mechanism (CLI/HTTP/MCP). Pinned to the
-# immutable published v0.3.0 tag.
-hydra-core = { git = "https://github.com/TechGodHQ/hydra", tag = "v0.3.0" }
-hydra-codegen = { git = "https://github.com/TechGodHQ/hydra", tag = "v0.3.0" }
+# immutable published v0.4.0 tag.
+hydra-core = { git = "https://github.com/TechGodHQ/hydra", tag = "v0.4.0" }
+hydra-codegen = { git = "https://github.com/TechGodHQ/hydra", tag = "v0.4.0" }
+hydra-mcp-http = { git = "https://github.com/TechGodHQ/hydra", tag = "v0.4.0" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

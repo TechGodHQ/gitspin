@@ -13,7 +13,7 @@ crates/gitspin-core     Domain model: types, TimeWindow, config, and the
                         ContributionProvider trait. No forge knowledge, no I/O.
 crates/gitspin-github   GitHub adapter: read-only REST implementation of the
                         trait. Pure response parsers are unit-tested offline.
-crates/gitspin-cli      CLI + HTTP surfaces, projected by Hydra from
+crates/gitspin-cli      CLI + HTTP + MCP surfaces, projected by Hydra from
                         api/operations.yaml (single source of truth).
 ```
 
@@ -29,9 +29,9 @@ CLI, HTTP, and MCP surfaces are generated, never hand-written:
 3. Commit the four generated artifacts under `crates/gitspin-cli/generated/`.
 4. CI gates staleness: the same command with `check`.
 
-`hydra-core` and `hydra-codegen` are pinned as git dependencies at the
-immutable `v0.3.0` tag. Tools are LLM-native but never require an LLM: every
-surface is ordinary Rust with one dispatch function
+`hydra-core`, `hydra-codegen`, and `hydra-mcp-http` are pinned as git
+dependencies at the immutable `v0.4.0` tag. Tools are LLM-native but never
+require an LLM: every surface is ordinary Rust with one dispatch function
 (`gitspin_cli::execute_operation`).
 
 ## Provider status
@@ -52,8 +52,15 @@ cargo run -p gitspin-cli --bin gitspin -- list-commits --provider github --owner
 ```
 
 HTTP surface: `cargo run -p gitspin-cli --bin gitspin-http` (serves
-`127.0.0.1:8943`). MCP tool schemas ship in
-`crates/gitspin-cli/generated/mcp.json`.
+`127.0.0.1:8943`).
+
+MCP surface: the same process serves the generated tools over the stateless
+MCP Streamable HTTP transport at `http://127.0.0.1:8943/mcp` (protocol
+`2026-07-28`); any MCP client can use it. The runtime is
+`hydra-mcp-http` and the tool schemas ship in
+`crates/gitspin-cli/generated/mcp.json`. Requests that present an `Origin`
+header are rejected (`OriginPolicy::RejectPresented`); the endpoint is bound
+to loopback only.
 
 ## Development
 
