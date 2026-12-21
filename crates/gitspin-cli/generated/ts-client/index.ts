@@ -24,6 +24,9 @@ export type ContributorSummary = Record<string, unknown>;
 /** Opaque domain model `LinesChanged`; refine this alias in the consumer. */
 export type LinesChanged = Record<string, unknown>;
 
+/** Opaque domain model `ProviderContributorTotal`; refine this alias in the consumer. */
+export type ProviderContributorTotal = Record<string, unknown>;
+
 /** Opaque domain model `ProviderInfo`; refine this alias in the consumer. */
 export type ProviderInfo = Record<string, unknown>;
 
@@ -72,6 +75,15 @@ export interface ListContributorsParams {
 
 /** Result type declared as `Vec<ContributorSummary>`. */
 export type ListContributorsResult = Array<ContributorSummary>;
+
+/** Per-contributor commit totals across every configured provider, attributed by provider. */
+export interface AggregateContributorsParams {
+  since?: string;
+  until?: string;
+}
+
+/** Result type declared as `Vec<ProviderContributorTotal>`. */
+export type AggregateContributorsResult = Array<ProviderContributorTotal>;
 
 /** Commits across the requested repo and time window. */
 export interface ListCommitsParams {
@@ -152,6 +164,20 @@ export class GitspinClient {
     }
     if (params.max_pages !== undefined) {
       url.searchParams.set("max_pages", String(params.max_pages));
+    }
+    return this.request(url, {
+      method: "GET",
+    });
+  }
+
+  /** Per-contributor commit totals across every configured provider, attributed by provider. */
+  async aggregateContributors(params: AggregateContributorsParams = {}): Promise<AggregateContributorsResult> {
+    const url = this.makeUrl("/contributor-totals");
+    if (params.since !== undefined) {
+      url.searchParams.set("since", String(params.since));
+    }
+    if (params.until !== undefined) {
+      url.searchParams.set("until", String(params.until));
     }
     return this.request(url, {
       method: "GET",

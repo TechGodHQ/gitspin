@@ -10,6 +10,8 @@ pub enum GeneratedCommand {
     ProviderInfo(ProviderInfoArgs),
     /// Per-contributor commit counts across the configured repos and time window.
     ListContributors(ListContributorsArgs),
+    /// Per-contributor commit totals across every configured provider, attributed by provider.
+    AggregateContributors(AggregateContributorsArgs),
     /// Commits across the requested repo and time window.
     ListCommits(ListCommitsArgs),
     /// Aggregate lines added and removed over the window.
@@ -23,6 +25,7 @@ impl GeneratedCommand {
         match self {
             Self::ProviderInfo(_) => "provider_info",
             Self::ListContributors(_) => "list_contributors",
+            Self::AggregateContributors(_) => "aggregate_contributors",
             Self::ListCommits(_) => "list_commits",
             Self::LinesChanged(_) => "lines_changed",
             Self::ListReviews(_) => "list_reviews",
@@ -33,6 +36,7 @@ impl GeneratedCommand {
         match self {
             Self::ProviderInfo(_args) => serde_json::json!({}),
             Self::ListContributors(args) => serde_json::json!({"provider": args.provider.clone(), "owner": args.owner.clone(), "repo": args.repo.clone(), "since": args.since.clone(), "until": args.until.clone(), "max_pages": args.max_pages.clone()}),
+            Self::AggregateContributors(args) => serde_json::json!({"since": args.since.clone(), "until": args.until.clone()}),
             Self::ListCommits(args) => serde_json::json!({"provider": args.provider.clone(), "owner": args.owner.clone(), "repo": args.repo.clone(), "since": args.since.clone(), "until": args.until.clone(), "max_pages": args.max_pages.clone()}),
             Self::LinesChanged(args) => serde_json::json!({"provider": args.provider.clone(), "owner": args.owner.clone(), "repo": args.repo.clone(), "since": args.since.clone(), "until": args.until.clone(), "max_pages": args.max_pages.clone()}),
             Self::ListReviews(args) => serde_json::json!({"provider": args.provider.clone(), "owner": args.owner.clone(), "repo": args.repo.clone(), "since": args.since.clone(), "until": args.until.clone(), "max_pages": args.max_pages.clone()}),
@@ -64,6 +68,16 @@ pub struct ListContributorsArgs {
     /// Bounds how many upstream result pages the adapter may traverse; the effective default is 1 when omitted and accepted values are 1 through 10.
     #[arg(long)]
     pub max_pages: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Args)]
+pub struct AggregateContributorsArgs {
+    /// Lower bound (RFC 3339), inclusive.
+    #[arg(long)]
+    pub since: Option<String>,
+    /// Upper bound (RFC 3339), exclusive.
+    #[arg(long)]
+    pub until: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Args)]

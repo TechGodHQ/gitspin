@@ -47,6 +47,24 @@ operations:
         required: false
         location: query
 
+  - name: aggregate_contributors
+    description: Per-contributor commit totals across every configured provider, attributed by provider.
+    method: GET
+    path: /contributor-totals
+    read: true
+    output_type: Vec<ProviderContributorTotal>
+    parameters:
+      - name: since
+        description: Lower bound (RFC 3339), inclusive.
+        type: string
+        required: false
+        location: query
+      - name: until
+        description: Upper bound (RFC 3339), exclusive.
+        type: string
+        required: false
+        location: query
+
   - name: list_commits
     description: Commits across the requested repo and time window.
     method: GET

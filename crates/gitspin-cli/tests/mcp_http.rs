@@ -235,7 +235,7 @@ async fn merged_listener_serves_generated_mcp_tools_and_rest() {
     assert_eq!(list_status, 200);
     let generated: Value = serde_json::from_str(GENERATED_MCP_JSON).unwrap();
     let tools = list["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 6);
     assert_eq!(list["result"]["tools"], generated["tools"]);
     let mut names: Vec<&str> = tools
         .iter()
@@ -245,6 +245,7 @@ async fn merged_listener_serves_generated_mcp_tools_and_rest() {
     assert_eq!(
         names,
         [
+            "aggregate_contributors",
             "lines_changed",
             "list_commits",
             "list_contributors",
