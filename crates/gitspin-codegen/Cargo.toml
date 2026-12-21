@@ -10,7 +10,7 @@ publish = false
 [lints]
 workspace = true
 
-# Hydra is the sole projection mechanism; pinned to the immutable v0.3.0 tag.
+# Hydra is the sole projection mechanism; pinned to the immutable v0.4.0 tag.
 [dependencies]
 hydra-core = { workspace = true }
 hydra-codegen = { workspace = true }

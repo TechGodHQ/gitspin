@@ -212,23 +212,111 @@ pub async fn execute_operation_http(
     }
 }
 
-/// Build the HTTP router for gitspin.
-pub fn http_router(state: AppState) -> axum::Router {
-    generated::generated_router().with_state(state)
-}
-
-/// HTTP entry: serve the generated routes on localhost.
+/// Build the HTTP router for gitspin: the generated REST routes plus the
+/// generated MCP tools mounted at `/mcp`, all on one listener.
 ///
 /// # Errors
-/// Propagates listener/serve failures.
+/// Returns an error when the generated MCP manifest cannot be served.
+pub fn http_router(state: AppState) -> anyhow::Result<axum::Router> {
+    let mcp = mcp_http_router(state.clone())?;
+    Ok(generated::generated_router().with_state(state).merge(mcp))
+}
+
+/// HTTP entry: serve the generated routes and `/mcp` on localhost.
+///
+/// # Errors
+/// Propagates listener/serve failures and MCP configuration errors.
 pub async fn run_http() -> anyhow::Result<()> {
     let state = AppState::from_config(&ProviderConfig::default())
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    let app = http_router(state);
+    let app = http_router(state)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8943").await?;
     println!("listening on http://127.0.0.1:8943");
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// Extract the generated parameter-location table used by the MCP dispatch.
+/// The table is emitted by Hydra; no parameter-name inference is performed
+/// here.
+#[must_use]
+pub fn mcp_locations(tools: &Value) -> Value {
+    tools
+        .get("locations")
+        .and_then(|locations| locations.get("tools"))
+        .cloned()
+        .unwrap_or_else(|| tools.get("locations").cloned().unwrap_or(Value::Null))
+}
+
+/// Adapt a generated MCP tool call to the one gitspin operation dispatcher,
+/// so MCP and REST share a single parameter-routing implementation.
+///
+/// # Errors
+/// Returns the dispatcher error message when the call cannot be routed.
+pub async fn dispatch_mcp_tool(
+    state: &AppState,
+    locations: &Value,
+    name: String,
+    args: Value,
+) -> Result<Value, String> {
+    let Some(args) = args.as_object() else {
+        return Err("tool arguments must be an object".to_owned());
+    };
+    let mut path = std::collections::BTreeMap::new();
+    let mut query = std::collections::BTreeMap::new();
+    let mut body = Value::Null;
+    let op_locations = locations
+        .as_object()
+        .and_then(|object| object.get(&name))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut body_map = serde_json::Map::new();
+    for (key, location) in &op_locations {
+        let value = args.get(key).cloned().unwrap_or(Value::Null);
+        match location.as_str().unwrap_or("body") {
+            "path" => {
+                path.insert(key.clone(), value.as_str().unwrap_or_default().to_owned());
+            }
+            "query" => {
+                query.insert(key.clone(), value.to_string().trim_matches('"').to_owned());
+            }
+            _ => {
+                body_map.insert(key.clone(), value);
+            }
+        }
+    }
+    if !body_map.is_empty() {
+        body = Value::Object(body_map);
+    }
+    let input = generated::GeneratedOperationInput { path, query, body };
+    execute_operation(state, &name, input)
+        .await
+        .map_err(|error| error.message)
+}
+
+/// Build the MCP-over-HTTP router for the generated tool manifest without
+/// binding a listener.
+///
+/// # Errors
+/// Returns an error when the generated MCP manifest is not a supported tool
+/// manifest.
+pub fn mcp_http_router(state: AppState) -> anyhow::Result<axum::Router> {
+    let tools: Value = serde_json::from_str(GENERATED_MCP_JSON)?;
+    let locations = mcp_locations(&tools);
+    let config = hydra_mcp_http::ServerConfig::new(
+        "gitspin",
+        env!("CARGO_PKG_VERSION"),
+        tools,
+        hydra_mcp_http::OriginPolicy::RejectPresented,
+    );
+    let runtime = hydra_mcp_http::router(config, move |name, args| {
+        let state = state.clone();
+        let locations = locations.clone();
+        async move { dispatch_mcp_tool(&state, &locations, name, args).await }
+    })
+    .map_err(|error| anyhow::anyhow!("mcp HTTP configuration error: {error}"))?;
+    Ok(axum::Router::new().nest("/mcp", runtime))
 }
 
 /// CLI entry: parse args, dispatch through the same operation path.
