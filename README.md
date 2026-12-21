@@ -39,7 +39,7 @@ surface is ordinary Rust with one dispatch function
 | Provider | Status |
 |----------|--------|
 | GitHub   | Implemented (read-only: commits, contributors, PR reviews) |
-| GitLab   | Deferred — declared in `ProviderConfig`, adapter stub returns `NotImplemented` |
+| GitLab   | Not implemented; requests return `NotImplemented` (HTTP 501) |
 | Forgejo  | Deferred — same |
 
 ## Usage
@@ -67,8 +67,7 @@ cd crates/gitspin-cli && cargo run --locked -p gitspin-codegen --bin gitspin-cod
 
 ## Roadmap
 
-- GitHub adapter: per-commit stats fetch to implement `lines_changed`; window
-  filtering for reviews; pagination.
+- GitHub adapter: window filtering for reviews; pagination.
 - GitLab adapter.
 - Forgejo adapter.
 - Cross-provider aggregation reports.
