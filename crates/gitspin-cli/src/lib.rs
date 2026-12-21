@@ -43,6 +43,9 @@ impl AppState {
             ProviderConfig::GitHub { token } => {
                 Arc::new(gitspin_github::GitHubProvider::new(token.clone())?)
             }
+            ProviderConfig::Forgejo { base_url, token } => Arc::new(
+                gitspin_forgejo::ForgejoProvider::new(base_url.clone(), token.clone())?,
+            ),
             other => {
                 return Err(ProviderError::NotImplemented(other.name().to_string()));
             }
@@ -526,5 +529,24 @@ mod tests {
         let yaml = "provider:\n  type: github\n  token: null\nrepos: []\n";
         let cfg: gitspin_core::GitspinConfig = serde_yaml::from_str(yaml).expect("parse");
         assert_eq!(cfg.provider.name(), "github");
+    }
+
+    #[test]
+    fn config_selects_forgejo_adapter() {
+        let state = AppState::from_config(&ProviderConfig::Forgejo {
+            base_url: "http://127.0.0.1:1/api/v1".into(),
+            token: None,
+        })
+        .expect("forgejo adapter");
+        assert_eq!(state.provider_name(), "forgejo");
+    }
+
+    #[test]
+    fn gitlab_remains_not_implemented() {
+        match AppState::from_config(&ProviderConfig::GitLab) {
+            Err(ProviderError::NotImplemented(name)) => assert_eq!(name, "gitlab"),
+            Err(other) => panic!("unexpected error: {other}"),
+            Ok(_) => panic!("gitlab must remain NotImplemented"),
+        }
     }
 }

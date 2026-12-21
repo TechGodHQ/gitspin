@@ -51,7 +51,7 @@
             "type": "string"
           },
           "provider": {
-            "description": "Provider id (github; gitlab and forgejo deferred).",
+            "description": "Provider id; must match the configured adapter.",
             "type": "string"
           },
           "repo": {
@@ -86,7 +86,7 @@
             "type": "string"
           },
           "provider": {
-            "description": "Provider id (github; gitlab and forgejo deferred).",
+            "description": "Provider id; must match the configured adapter.",
             "type": "string"
           },
           "repo": {
@@ -121,7 +121,7 @@
             "type": "string"
           },
           "provider": {
-            "description": "Provider id (github; gitlab and forgejo deferred).",
+            "description": "Provider id; must match the configured adapter.",
             "type": "string"
           },
           "repo": {
@@ -156,7 +156,7 @@
             "type": "string"
           },
           "provider": {
-            "description": "Provider id (github; gitlab and forgejo deferred).",
+            "description": "Provider id; must match the configured adapter.",
             "type": "string"
           },
           "repo": {

@@ -356,6 +356,7 @@ dependencies = [
  "axum",
  "clap",
  "gitspin-core",
+ "gitspin-forgejo",
  "gitspin-github",
  "hydra-mcp-http",
  "serde",
@@ -383,6 +384,17 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "gitspin-forgejo"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "gitspin-core",
+ "reqwest",
+ "serde_json",
  "tokio",
 ]
 
