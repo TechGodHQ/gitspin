@@ -10,5 +10,6 @@ pub mod types;
 pub use config::{GitspinConfig, ProviderConfig};
 pub use provider::{ContributionProvider, ProviderError};
 pub use types::{
-    CommitSummary, ContributorSummary, LinesChanged, RepoRef, ReviewSummary, TimeWindow,
+    CommitSummary, ContributorSummary, LinesChanged, PageLimit, PageLimitError, RepoRef,
+    ReviewSummary, TimeWindow,
 };

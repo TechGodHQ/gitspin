@@ -8,8 +8,8 @@ use std::{fmt::Write as _, net::SocketAddr, sync::Arc, time::Duration};
 
 use gitspin_cli::{http_router, AppState, GENERATED_MCP_JSON};
 use gitspin_core::{
-    CommitSummary, ContributionProvider, ContributorSummary, LinesChanged, ProviderError, RepoRef,
-    ReviewSummary, TimeWindow,
+    CommitSummary, ContributionProvider, ContributorSummary, LinesChanged, PageLimit,
+    ProviderError, RepoRef, ReviewSummary, TimeWindow,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -34,6 +34,7 @@ impl ContributionProvider for FixtureProvider {
         &self,
         _repos: &[RepoRef],
         _window: &TimeWindow,
+        _pages: PageLimit,
     ) -> Result<Vec<ContributorSummary>, ProviderError> {
         Ok(vec![ContributorSummary {
             login: "shiv".into(),
@@ -45,6 +46,7 @@ impl ContributionProvider for FixtureProvider {
         &self,
         _repos: &[RepoRef],
         _window: &TimeWindow,
+        _pages: PageLimit,
     ) -> Result<Vec<CommitSummary>, ProviderError> {
         Ok(vec![CommitSummary {
             id: "abc".into(),
@@ -59,6 +61,7 @@ impl ContributionProvider for FixtureProvider {
         &self,
         _repos: &[RepoRef],
         _window: &TimeWindow,
+        _pages: PageLimit,
     ) -> Result<LinesChanged, ProviderError> {
         Ok(LinesChanged {
             added: 10,
@@ -70,6 +73,7 @@ impl ContributionProvider for FixtureProvider {
         &self,
         _repos: &[RepoRef],
         _window: &TimeWindow,
+        _pages: PageLimit,
     ) -> Result<Vec<ReviewSummary>, ProviderError> {
         Ok(vec![ReviewSummary {
             pr_number: 1,

@@ -1,7 +1,7 @@
 //! The provider trait every forge adapter must implement.
 
 use crate::types::{
-    CommitSummary, ContributorSummary, LinesChanged, RepoRef, ReviewSummary, TimeWindow,
+    CommitSummary, ContributorSummary, LinesChanged, PageLimit, RepoRef, ReviewSummary, TimeWindow,
 };
 use async_trait::async_trait;
 
@@ -34,6 +34,7 @@ pub trait ContributionProvider: Send + Sync {
         &self,
         repos: &[RepoRef],
         window: &TimeWindow,
+        pages: PageLimit,
     ) -> Result<Vec<ContributorSummary>, ProviderError>;
 
     /// Individual commits across the repos.
@@ -41,6 +42,7 @@ pub trait ContributionProvider: Send + Sync {
         &self,
         repos: &[RepoRef],
         window: &TimeWindow,
+        pages: PageLimit,
     ) -> Result<Vec<CommitSummary>, ProviderError>;
 
     /// Aggregate lines added/removed.
@@ -48,6 +50,7 @@ pub trait ContributionProvider: Send + Sync {
         &self,
         repos: &[RepoRef],
         window: &TimeWindow,
+        pages: PageLimit,
     ) -> Result<LinesChanged, ProviderError>;
 
     /// PR reviews across the repos.
@@ -55,5 +58,6 @@ pub trait ContributionProvider: Send + Sync {
         &self,
         repos: &[RepoRef],
         window: &TimeWindow,
+        pages: PageLimit,
     ) -> Result<Vec<ReviewSummary>, ProviderError>;
 }

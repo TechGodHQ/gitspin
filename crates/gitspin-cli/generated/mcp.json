@@ -1,6 +1,7 @@
 {
   "locations": {
     "lines_changed": {
+      "max_pages": "query",
       "owner": "query",
       "provider": "query",
       "repo": "query",
@@ -8,6 +9,7 @@
       "until": "query"
     },
     "list_commits": {
+      "max_pages": "query",
       "owner": "query",
       "provider": "query",
       "repo": "query",
@@ -15,6 +17,7 @@
       "until": "query"
     },
     "list_contributors": {
+      "max_pages": "query",
       "owner": "query",
       "provider": "query",
       "repo": "query",
@@ -22,6 +25,7 @@
       "until": "query"
     },
     "list_reviews": {
+      "max_pages": "query",
       "owner": "query",
       "provider": "query",
       "repo": "query",
@@ -46,6 +50,10 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "max_pages": {
+            "description": "Bounds how many upstream result pages the adapter may traverse; the effective default is 1 when omitted and accepted values are 1 through 10.",
+            "type": "integer"
+          },
           "owner": {
             "description": "Repository owner or namespace.",
             "type": "string"
@@ -81,6 +89,10 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "max_pages": {
+            "description": "Bounds how many upstream result pages the adapter may traverse; the effective default is 1 when omitted and accepted values are 1 through 10.",
+            "type": "integer"
+          },
           "owner": {
             "description": "Repository owner or namespace.",
             "type": "string"
@@ -116,6 +128,10 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "max_pages": {
+            "description": "Bounds how many upstream result pages the adapter may traverse; the effective default is 1 when omitted and accepted values are 1 through 10.",
+            "type": "integer"
+          },
           "owner": {
             "description": "Repository owner or namespace.",
             "type": "string"
@@ -151,6 +167,10 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "max_pages": {
+            "description": "Bounds how many upstream result pages the adapter may traverse; the effective default is 1 when omitted and accepted values are 1 through 10.",
+            "type": "integer"
+          },
           "owner": {
             "description": "Repository owner or namespace.",
             "type": "string"
