@@ -685,6 +685,157 @@ mod tests {
         assert_eq!(rows[1]["commit_count"], 3);
     }
 
+    /// Provider that records the exact time window each call receives, so the
+    /// MCP dispatch layer can be asserted without any network access.
+    struct WindowRecordingProvider {
+        name: &'static str,
+        contributors: Vec<ContributorSummary>,
+        windows: std::sync::Mutex<Vec<TimeWindow>>,
+    }
+
+    impl WindowRecordingProvider {
+        fn new(name: &'static str, login: &str, commit_count: u64) -> Self {
+            Self {
+                name,
+                contributors: vec![ContributorSummary {
+                    login: login.to_string(),
+                    commit_count,
+                }],
+                windows: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn windows(&self) -> Vec<TimeWindow> {
+            self.windows.lock().expect("window capture lock").clone()
+        }
+
+        fn record(&self, window: &TimeWindow) {
+            self.windows
+                .lock()
+                .expect("window capture lock")
+                .push(window.clone());
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ContributionProvider for WindowRecordingProvider {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        async fn contributors(
+            &self,
+            _repos: &[RepoRef],
+            window: &TimeWindow,
+            _pages: PageLimit,
+        ) -> Result<Vec<ContributorSummary>, ProviderError> {
+            self.record(window);
+            Ok(self.contributors.clone())
+        }
+        async fn commits(
+            &self,
+            _repos: &[RepoRef],
+            window: &TimeWindow,
+            _pages: PageLimit,
+        ) -> Result<Vec<CommitSummary>, ProviderError> {
+            self.record(window);
+            Ok(Vec::new())
+        }
+        async fn lines_changed(
+            &self,
+            _repos: &[RepoRef],
+            window: &TimeWindow,
+            _pages: PageLimit,
+        ) -> Result<LinesChanged, ProviderError> {
+            self.record(window);
+            Ok(LinesChanged::default())
+        }
+        async fn reviews(
+            &self,
+            _repos: &[RepoRef],
+            window: &TimeWindow,
+            _pages: PageLimit,
+        ) -> Result<Vec<ReviewSummary>, ProviderError> {
+            self.record(window);
+            Ok(Vec::new())
+        }
+    }
+
+    fn generated_mcp_locations() -> Value {
+        let tools: Value = serde_json::from_str(GENERATED_MCP_JSON).expect("embedded MCP manifest");
+        mcp_locations(&tools)
+    }
+
+    /// Regression test for the MCP `tools/call` path: an
+    /// `aggregate_contributors` call with no arguments must not materialize
+    /// absent `since`/`until` as literal `"null"` query values. If the
+    /// dispatch regressed, the recorded window would carry `Some("null")`.
+    #[tokio::test]
+    async fn mcp_aggregate_contributors_without_arguments_omits_time_bounds() {
+        let github = Arc::new(WindowRecordingProvider::new("github", "shiv", 3));
+        let forgejo = Arc::new(WindowRecordingProvider::new("forgejo", "shiv", 5));
+        let state = AppState::with_providers(vec![
+            Arc::clone(&github) as Arc<dyn ContributionProvider>,
+            Arc::clone(&forgejo) as Arc<dyn ContributionProvider>,
+        ]);
+        let value = dispatch_mcp_tool(
+            &state,
+            &generated_mcp_locations(),
+            "aggregate_contributors".to_string(),
+            serde_json::json!({}),
+        )
+        .await
+        .expect("MCP dispatch with no arguments");
+        let rows = value.as_array().expect("aggregate rows");
+        assert_eq!(
+            rows.len(),
+            2,
+            "two providers yield two attributed rows: {value}"
+        );
+        assert_eq!(rows[0]["provider"], "forgejo");
+        assert_eq!(rows[1]["provider"], "github");
+        for (provider, windows) in [("github", github.windows()), ("forgejo", forgejo.windows())] {
+            assert_eq!(windows.len(), 1, "{provider} is called exactly once");
+            assert_eq!(
+                windows[0],
+                TimeWindow::unbounded(),
+                "{provider} must receive no since/until when the MCP call omits them"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_aggregate_contributors_forwards_explicit_time_bounds_unchanged() {
+        let github = Arc::new(WindowRecordingProvider::new("github", "shiv", 3));
+        let forgejo = Arc::new(WindowRecordingProvider::new("forgejo", "shiv", 5));
+        let state = AppState::with_providers(vec![
+            Arc::clone(&github) as Arc<dyn ContributionProvider>,
+            Arc::clone(&forgejo) as Arc<dyn ContributionProvider>,
+        ]);
+        let value = dispatch_mcp_tool(
+            &state,
+            &generated_mcp_locations(),
+            "aggregate_contributors".to_string(),
+            serde_json::json!({
+                "since": "2026-01-01T00:00:00Z",
+                "until": "2026-02-01T00:00:00Z",
+            }),
+        )
+        .await
+        .expect("MCP dispatch with explicit bounds");
+        assert_eq!(value.as_array().expect("aggregate rows").len(), 2);
+        let expected = TimeWindow {
+            since: Some("2026-01-01T00:00:00Z".to_string()),
+            until: Some("2026-02-01T00:00:00Z".to_string()),
+        };
+        for (provider, windows) in [("github", github.windows()), ("forgejo", forgejo.windows())] {
+            assert_eq!(windows.len(), 1, "{provider} is called exactly once");
+            assert_eq!(
+                windows[0], expected,
+                "{provider} must receive the explicit since/until unchanged"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn lines_changed_dispatches() {
         let state = AppState::with_provider(Arc::new(FixtureProvider::github()));
