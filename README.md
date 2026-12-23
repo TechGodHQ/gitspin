@@ -62,6 +62,19 @@ MCP Streamable HTTP transport at `http://127.0.0.1:8943/mcp` (protocol
 header are rejected (`OriginPolicy::RejectPresented`); the endpoint is bound
 to loopback only.
 
+## Authentication
+
+GitHub requests are unauthenticated by default: the REST API allows 60
+requests per hour and only public repositories. Set a personal access token
+to lift those limits and read private repositories:
+
+- `GITSPIN_GITHUB_TOKEN` — preferred.
+- `GITHUB_TOKEN` — fallback, used when `GITSPIN_GITHUB_TOKEN` is unset or
+  empty.
+
+The token is read once at CLI/HTTP startup and sent as a bearer token; it is
+never logged.
+
 ## Development
 
 ```bash
