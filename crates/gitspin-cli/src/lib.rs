@@ -6,14 +6,15 @@
 //! CI. Every generated surface funnels into one dispatch:
 //! [`execute_operation`].
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use clap::Parser;
 use gitspin_core::{
-    ContributionProvider, LinesChanged, PageLimit, ProviderConfig, ProviderError, RepoRef,
-    TimeWindow,
+    aggregate_contributors, ContributionProvider, ContributorSummary, GitspinConfig, LinesChanged,
+    PageLimit, ProviderConfig, ProviderEntry, ProviderError, RepoRef, TimeWindow,
 };
 use serde_json::Value;
 
@@ -28,42 +29,129 @@ pub mod generated_cli {
 /// Constant path to generated MCP tool schemas.
 pub const GENERATED_MCP_JSON: &str = include_str!("../generated/mcp.json");
 
-/// Shared application state: the active provider adapter.
+/// One configured provider adapter and the repositories it serves.
+#[derive(Clone)]
+struct ProviderSlot {
+    provider: Arc<dyn ContributionProvider>,
+    repos: Vec<RepoRef>,
+}
+
+/// Shared application state: the configured provider set keyed by provider id.
 #[derive(Clone)]
 pub struct AppState {
-    provider: Arc<dyn ContributionProvider>,
+    providers: Arc<BTreeMap<String, ProviderSlot>>,
+    default_provider: &'static str,
 }
 
 impl AppState {
-    /// Build state from a provider configuration.
+    /// Construct a concrete adapter for one provider configuration.
+    fn adapter(config: &ProviderConfig) -> Result<Arc<dyn ContributionProvider>, ProviderError> {
+        match config {
+            ProviderConfig::GitHub { token } => Ok(Arc::new(gitspin_github::GitHubProvider::new(
+                token.clone(),
+            )?)),
+            ProviderConfig::Forgejo { base_url, token } => Ok(Arc::new(
+                gitspin_forgejo::ForgejoProvider::new(base_url.clone(), token.clone())?,
+            )),
+            other => Err(ProviderError::NotImplemented(other.name().to_string())),
+        }
+    }
+
+    /// Build state from explicit provider entries, rejecting duplicate ids so
+    /// no configured provider is silently overwritten.
+    fn from_entries(entries: Vec<ProviderEntry>) -> Result<Self, ProviderError> {
+        let mut providers = BTreeMap::new();
+        let mut default_provider = None;
+        for entry in entries {
+            let provider = Self::adapter(&entry.provider)?;
+            let id = provider.name();
+            match providers.entry(id.to_string()) {
+                std::collections::btree_map::Entry::Occupied(_) => {
+                    return Err(ProviderError::Request(format!(
+                        "duplicate provider id '{id}' in configuration"
+                    )));
+                }
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    default_provider.get_or_insert(id);
+                    slot.insert(ProviderSlot {
+                        provider,
+                        repos: entry.repos,
+                    });
+                }
+            }
+        }
+        let default_provider = default_provider.ok_or_else(|| {
+            ProviderError::Request("configuration defines no provider entries".to_string())
+        })?;
+        Ok(Self {
+            providers: Arc::new(providers),
+            default_provider,
+        })
+    }
+
+    /// Build state from a provider configuration (legacy single-provider form).
     ///
     /// # Errors
     /// When the adapter cannot be constructed (e.g. invalid HTTP client).
     pub fn from_config(config: &ProviderConfig) -> Result<Self, ProviderError> {
-        let provider: Arc<dyn ContributionProvider> = match config {
-            ProviderConfig::GitHub { token } => {
-                Arc::new(gitspin_github::GitHubProvider::new(token.clone())?)
-            }
-            ProviderConfig::Forgejo { base_url, token } => Arc::new(
-                gitspin_forgejo::ForgejoProvider::new(base_url.clone(), token.clone())?,
-            ),
-            other => {
-                return Err(ProviderError::NotImplemented(other.name().to_string()));
-            }
-        };
-        Ok(Self { provider })
+        Self::from_entries(vec![ProviderEntry {
+            provider: config.clone(),
+            repos: Vec::new(),
+        }])
+    }
+
+    /// Build state from the full configuration, one slot per provider entry.
+    ///
+    /// # Errors
+    /// When an adapter cannot be constructed or two entries share a provider id.
+    pub fn from_gitspin_config(config: &GitspinConfig) -> Result<Self, ProviderError> {
+        Self::from_entries(config.entries())
     }
 
     /// Build state from an arbitrary provider (tests, embedding).
     #[must_use]
     pub fn with_provider(provider: Arc<dyn ContributionProvider>) -> Self {
-        Self { provider }
+        let name = provider.name();
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            name.to_string(),
+            ProviderSlot {
+                provider,
+                repos: Vec::new(),
+            },
+        );
+        Self {
+            providers: Arc::new(providers),
+            default_provider: name,
+        }
     }
 
-    /// Active provider id.
+    /// Build state from distinct fixture providers (tests).
+    #[cfg(test)]
+    fn with_providers(providers: Vec<Arc<dyn ContributionProvider>>) -> Self {
+        let mut slots = BTreeMap::new();
+        let mut default_provider = None;
+        for provider in providers {
+            let name = provider.name();
+            default_provider.get_or_insert(name);
+            slots.insert(
+                name.to_string(),
+                ProviderSlot {
+                    provider,
+                    repos: Vec::new(),
+                },
+            );
+        }
+        Self {
+            providers: Arc::new(slots),
+            default_provider: default_provider.expect("test provider set is non-empty"),
+        }
+    }
+
+    /// First configured provider id, used by the single-provider operations.
     #[must_use]
     pub fn provider_name(&self) -> &'static str {
-        self.provider.name()
+        self.default_provider
     }
 }
 
@@ -159,7 +247,37 @@ fn scalar_params(params: &Value) -> std::collections::BTreeMap<String, String> {
     out
 }
 
+/// Aggregate contributor totals across every configured provider.
+async fn aggregate_all_providers(
+    state: &AppState,
+    input: &generated::GeneratedOperationInput,
+) -> Result<Value, OperationError> {
+    let window = TimeWindow {
+        since: query_opt(input, "since"),
+        until: query_opt(input, "until"),
+    };
+    let pages = page_limit(input)?;
+    let mut per_provider: Vec<(String, Vec<ContributorSummary>)> = Vec::new();
+    for (provider_id, slot) in state.providers.iter() {
+        let contributors = slot
+            .provider
+            .contributors(&slot.repos, &window, pages)
+            .await
+            .map_err(provider_error)?;
+        per_provider.push((provider_id.clone(), contributors));
+    }
+    let totals = aggregate_contributors(&per_provider).map_err(|error| OperationError {
+        status: StatusCode::BAD_GATEWAY,
+        message: error.to_string(),
+    })?;
+    serde_json::to_value(totals).map_err(|e| bad_request(format!("serialize failed: {e}")))
+}
+
 /// The single dispatch every generated surface funnels through.
+///
+/// `aggregate_contributors` spans the whole configured provider set and
+/// deliberately skips the single-active-provider check. Every other operation
+/// keeps that check.
 ///
 /// # Errors
 /// Returns a typed [`OperationError`] for unknown operations, missing
@@ -169,6 +287,9 @@ pub async fn execute_operation(
     operation: &str,
     input: generated::GeneratedOperationInput,
 ) -> Result<Value, OperationError> {
+    if operation == "aggregate_contributors" {
+        return aggregate_all_providers(state, &input).await;
+    }
     let provider_param = input
         .query
         .get("provider")
@@ -186,9 +307,22 @@ pub async fn execute_operation(
     if operation == "provider_info" {
         return Ok(serde_json::json!({
             "provider": state.provider_name(),
-            "operations": ["list_contributors", "list_commits", "lines_changed", "list_reviews"],
+            "operations": [
+                "list_contributors",
+                "list_commits",
+                "lines_changed",
+                "list_reviews",
+                "aggregate_contributors",
+            ],
         }));
     }
+    let slot = state
+        .providers
+        .get(state.default_provider)
+        .ok_or_else(|| OperationError {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: "configured default provider is missing".to_string(),
+        })?;
     let repo = RepoRef::new(query_str(&input, "owner")?, query_str(&input, "repo")?);
     let window = TimeWindow {
         since: query_opt(&input, "since"),
@@ -199,7 +333,7 @@ pub async fn execute_operation(
     match operation {
         "list_contributors" => {
             let repos = vec![repo];
-            let contributors = state
+            let contributors = slot
                 .provider
                 .contributors(&repos, &window, pages)
                 .await
@@ -209,7 +343,7 @@ pub async fn execute_operation(
         }
         "list_commits" => {
             let repos = vec![repo];
-            let commits = state
+            let commits = slot
                 .provider
                 .commits(&repos, &window, pages)
                 .await
@@ -218,7 +352,7 @@ pub async fn execute_operation(
         }
         "lines_changed" => {
             let repos = vec![repo];
-            let lines: LinesChanged = state
+            let lines: LinesChanged = slot
                 .provider
                 .lines_changed(&repos, &window, pages)
                 .await
@@ -227,7 +361,7 @@ pub async fn execute_operation(
         }
         "list_reviews" => {
             let repos = vec![repo];
-            let reviews = state
+            let reviews = slot
                 .provider
                 .reviews(&repos, &window, pages)
                 .await
@@ -409,12 +543,37 @@ mod tests {
     use std::collections::BTreeMap;
 
     /// In-memory provider for dispatch tests.
-    struct FixtureProvider;
+    struct FixtureProvider {
+        name: &'static str,
+        contributors: Vec<ContributorSummary>,
+    }
+
+    impl FixtureProvider {
+        fn github() -> Self {
+            Self {
+                name: "github",
+                contributors: vec![ContributorSummary {
+                    login: "shiv".into(),
+                    commit_count: 3,
+                }],
+            }
+        }
+
+        fn forgejo() -> Self {
+            Self {
+                name: "forgejo",
+                contributors: vec![ContributorSummary {
+                    login: "shiv".into(),
+                    commit_count: 5,
+                }],
+            }
+        }
+    }
 
     #[async_trait::async_trait]
     impl ContributionProvider for FixtureProvider {
         fn name(&self) -> &'static str {
-            "github"
+            self.name
         }
         async fn contributors(
             &self,
@@ -422,10 +581,7 @@ mod tests {
             _window: &TimeWindow,
             _pages: PageLimit,
         ) -> Result<Vec<ContributorSummary>, ProviderError> {
-            Ok(vec![ContributorSummary {
-                login: "shiv".into(),
-                commit_count: 3,
-            }])
+            Ok(self.contributors.clone())
         }
         async fn commits(
             &self,
@@ -480,16 +636,21 @@ mod tests {
 
     #[tokio::test]
     async fn provider_info_reports_adapter() {
-        let state = AppState::with_provider(Arc::new(FixtureProvider));
+        let state = AppState::with_provider(Arc::new(FixtureProvider::github()));
         let value = execute_operation(&state, "provider_info", input(&[("provider", "github")]))
             .await
             .expect("dispatch");
         assert_eq!(value["provider"], "github");
+        assert!(value["operations"]
+            .as_array()
+            .expect("operations")
+            .iter()
+            .any(|operation| operation == "aggregate_contributors"));
     }
 
     #[tokio::test]
     async fn list_contributors_dispatches() {
-        let state = AppState::with_provider(Arc::new(FixtureProvider));
+        let state = AppState::with_provider(Arc::new(FixtureProvider::github()));
         let value = execute_operation(
             &state,
             "list_contributors",
@@ -506,8 +667,178 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn aggregate_contributors_spans_providers_with_identity_separation() {
+        let state = AppState::with_providers(vec![
+            Arc::new(FixtureProvider::github()),
+            Arc::new(FixtureProvider::forgejo()),
+        ]);
+        let value = execute_operation(&state, "aggregate_contributors", input(&[]))
+            .await
+            .expect("dispatch");
+        let rows = value.as_array().expect("rows");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["provider"], "forgejo");
+        assert_eq!(rows[0]["login"], "shiv");
+        assert_eq!(rows[0]["commit_count"], 5);
+        assert_eq!(rows[1]["provider"], "github");
+        assert_eq!(rows[1]["login"], "shiv");
+        assert_eq!(rows[1]["commit_count"], 3);
+    }
+
+    /// Provider that records the exact time window each call receives, so the
+    /// MCP dispatch layer can be asserted without any network access.
+    struct WindowRecordingProvider {
+        name: &'static str,
+        contributors: Vec<ContributorSummary>,
+        windows: std::sync::Mutex<Vec<TimeWindow>>,
+    }
+
+    impl WindowRecordingProvider {
+        fn new(name: &'static str, login: &str, commit_count: u64) -> Self {
+            Self {
+                name,
+                contributors: vec![ContributorSummary {
+                    login: login.to_string(),
+                    commit_count,
+                }],
+                windows: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn windows(&self) -> Vec<TimeWindow> {
+            self.windows.lock().expect("window capture lock").clone()
+        }
+
+        fn record(&self, window: &TimeWindow) {
+            self.windows
+                .lock()
+                .expect("window capture lock")
+                .push(window.clone());
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ContributionProvider for WindowRecordingProvider {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        async fn contributors(
+            &self,
+            _repos: &[RepoRef],
+            window: &TimeWindow,
+            _pages: PageLimit,
+        ) -> Result<Vec<ContributorSummary>, ProviderError> {
+            self.record(window);
+            Ok(self.contributors.clone())
+        }
+        async fn commits(
+            &self,
+            _repos: &[RepoRef],
+            window: &TimeWindow,
+            _pages: PageLimit,
+        ) -> Result<Vec<CommitSummary>, ProviderError> {
+            self.record(window);
+            Ok(Vec::new())
+        }
+        async fn lines_changed(
+            &self,
+            _repos: &[RepoRef],
+            window: &TimeWindow,
+            _pages: PageLimit,
+        ) -> Result<LinesChanged, ProviderError> {
+            self.record(window);
+            Ok(LinesChanged::default())
+        }
+        async fn reviews(
+            &self,
+            _repos: &[RepoRef],
+            window: &TimeWindow,
+            _pages: PageLimit,
+        ) -> Result<Vec<ReviewSummary>, ProviderError> {
+            self.record(window);
+            Ok(Vec::new())
+        }
+    }
+
+    fn generated_mcp_locations() -> Value {
+        let tools: Value = serde_json::from_str(GENERATED_MCP_JSON).expect("embedded MCP manifest");
+        mcp_locations(&tools)
+    }
+
+    /// Regression test for the MCP `tools/call` path: an
+    /// `aggregate_contributors` call with no arguments must not materialize
+    /// absent `since`/`until` as literal `"null"` query values. If the
+    /// dispatch regressed, the recorded window would carry `Some("null")`.
+    #[tokio::test]
+    async fn mcp_aggregate_contributors_without_arguments_omits_time_bounds() {
+        let github = Arc::new(WindowRecordingProvider::new("github", "shiv", 3));
+        let forgejo = Arc::new(WindowRecordingProvider::new("forgejo", "shiv", 5));
+        let state = AppState::with_providers(vec![
+            Arc::clone(&github) as Arc<dyn ContributionProvider>,
+            Arc::clone(&forgejo) as Arc<dyn ContributionProvider>,
+        ]);
+        let value = dispatch_mcp_tool(
+            &state,
+            &generated_mcp_locations(),
+            "aggregate_contributors".to_string(),
+            serde_json::json!({}),
+        )
+        .await
+        .expect("MCP dispatch with no arguments");
+        let rows = value.as_array().expect("aggregate rows");
+        assert_eq!(
+            rows.len(),
+            2,
+            "two providers yield two attributed rows: {value}"
+        );
+        assert_eq!(rows[0]["provider"], "forgejo");
+        assert_eq!(rows[1]["provider"], "github");
+        for (provider, windows) in [("github", github.windows()), ("forgejo", forgejo.windows())] {
+            assert_eq!(windows.len(), 1, "{provider} is called exactly once");
+            assert_eq!(
+                windows[0],
+                TimeWindow::unbounded(),
+                "{provider} must receive no since/until when the MCP call omits them"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_aggregate_contributors_forwards_explicit_time_bounds_unchanged() {
+        let github = Arc::new(WindowRecordingProvider::new("github", "shiv", 3));
+        let forgejo = Arc::new(WindowRecordingProvider::new("forgejo", "shiv", 5));
+        let state = AppState::with_providers(vec![
+            Arc::clone(&github) as Arc<dyn ContributionProvider>,
+            Arc::clone(&forgejo) as Arc<dyn ContributionProvider>,
+        ]);
+        let value = dispatch_mcp_tool(
+            &state,
+            &generated_mcp_locations(),
+            "aggregate_contributors".to_string(),
+            serde_json::json!({
+                "since": "2026-01-01T00:00:00Z",
+                "until": "2026-02-01T00:00:00Z",
+            }),
+        )
+        .await
+        .expect("MCP dispatch with explicit bounds");
+        assert_eq!(value.as_array().expect("aggregate rows").len(), 2);
+        let expected = TimeWindow {
+            since: Some("2026-01-01T00:00:00Z".to_string()),
+            until: Some("2026-02-01T00:00:00Z".to_string()),
+        };
+        for (provider, windows) in [("github", github.windows()), ("forgejo", forgejo.windows())] {
+            assert_eq!(windows.len(), 1, "{provider} is called exactly once");
+            assert_eq!(
+                windows[0], expected,
+                "{provider} must receive the explicit since/until unchanged"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn lines_changed_dispatches() {
-        let state = AppState::with_provider(Arc::new(FixtureProvider));
+        let state = AppState::with_provider(Arc::new(FixtureProvider::github()));
         let value = execute_operation(
             &state,
             "lines_changed",
@@ -521,7 +852,7 @@ mod tests {
 
     #[tokio::test]
     async fn list_reviews_dispatches() {
-        let state = AppState::with_provider(Arc::new(FixtureProvider));
+        let state = AppState::with_provider(Arc::new(FixtureProvider::github()));
         let value = execute_operation(
             &state,
             "list_reviews",
@@ -534,7 +865,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_provider_is_rejected() {
-        let state = AppState::with_provider(Arc::new(FixtureProvider));
+        let state = AppState::with_provider(Arc::new(FixtureProvider::github()));
         let err = execute_operation(
             &state,
             "list_commits",
@@ -547,7 +878,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_params_are_bad_request() {
-        let state = AppState::with_provider(Arc::new(FixtureProvider));
+        let state = AppState::with_provider(Arc::new(FixtureProvider::github()));
         let err = execute_operation(&state, "list_commits", input(&[("provider", "github")]))
             .await
             .expect_err("should reject");
@@ -556,7 +887,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_operation_is_rejected() {
-        let state = AppState::with_provider(Arc::new(FixtureProvider));
+        let state = AppState::with_provider(Arc::new(FixtureProvider::github()));
         let err = execute_operation(&state, "nope", input(&[]))
             .await
             .expect_err("should reject");
@@ -566,6 +897,11 @@ mod tests {
     #[test]
     fn generated_mcp_manifest_is_embedded() {
         assert!(GENERATED_MCP_JSON.contains("list_contributors"));
+    }
+
+    #[test]
+    fn generated_mcp_manifest_contains_aggregate_contributors() {
+        assert!(GENERATED_MCP_JSON.contains("aggregate_contributors"));
     }
 
     #[test]

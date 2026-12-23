@@ -106,6 +106,20 @@ pub struct ContributorSummary {
     pub commit_count: u64,
 }
 
+/// Per-contributor commit total attributed to one provider.
+///
+/// Rows from different providers are never merged, even when the login is
+/// identical.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderContributorTotal {
+    /// Provider identifier the total was gathered from.
+    pub provider: String,
+    /// Forge login within that provider.
+    pub login: String,
+    /// Number of commits attributed to the contributor.
+    pub commit_count: u64,
+}
+
 /// A single commit, forge-neutral.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitSummary {

@@ -1,5 +1,9 @@
 {
   "locations": {
+    "aggregate_contributors": {
+      "since": "query",
+      "until": "query"
+    },
     "lines_changed": {
       "max_pages": "query",
       "owner": "query",
@@ -83,6 +87,25 @@
         "type": "object"
       },
       "name": "list_contributors"
+    },
+    {
+      "description": "Per-contributor commit totals across every configured provider, attributed by provider.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "since": {
+            "description": "Lower bound (RFC 3339), inclusive.",
+            "type": "string"
+          },
+          "until": {
+            "description": "Upper bound (RFC 3339), exclusive.",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "aggregate_contributors"
     },
     {
       "description": "Commits across the requested repo and time window.",

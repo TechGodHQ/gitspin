@@ -23,6 +23,7 @@ pub struct GeneratedOperationInput {
 pub const GENERATED_ROUTES: &[GeneratedRoute] = &[
     GeneratedRoute { name: "provider_info", method: "GET", path: "/provider" },
     GeneratedRoute { name: "list_contributors", method: "GET", path: "/contributors" },
+    GeneratedRoute { name: "aggregate_contributors", method: "GET", path: "/contributor-totals" },
     GeneratedRoute { name: "list_commits", method: "GET", path: "/commits" },
     GeneratedRoute { name: "lines_changed", method: "GET", path: "/lines-changed" },
     GeneratedRoute { name: "list_reviews", method: "GET", path: "/reviews" },
@@ -32,6 +33,7 @@ pub fn generated_router() -> Router<crate::AppState> {
     Router::new()
         .route("/provider", get(provider_info))
         .route("/contributors", get(list_contributors))
+        .route("/contributor-totals", get(aggregate_contributors))
         .route("/commits", get(list_commits))
         .route("/lines-changed", get(lines_changed))
         .route("/reviews", get(list_reviews))
@@ -59,6 +61,22 @@ async fn list_contributors(
     crate::execute_operation_http(
         &state,
         "list_contributors",
+        GeneratedOperationInput {
+            path: BTreeMap::new(),
+            query,
+            body: Value::Null,
+        },
+    )
+    .await
+}
+
+async fn aggregate_contributors(
+    State(state): State<crate::AppState>,
+    Query(query): Query<BTreeMap<String, String>>,
+) -> Response {
+    crate::execute_operation_http(
+        &state,
+        "aggregate_contributors",
         GeneratedOperationInput {
             path: BTreeMap::new(),
             query,
