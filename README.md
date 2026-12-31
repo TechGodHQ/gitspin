@@ -1,8 +1,9 @@
 # gitspin
 
-Contribution tracking across git forges — GitHub today; GitLab and Forgejo
-planned. gitspin reports per-contributor commits, lines added/removed, and PR
-reviews over a set of repos and a time window, aggregatable across providers.
+Contribution tracking across git forges — GitHub and Forgejo today, both
+read-only; GitLab planned. gitspin reports per-contributor commits, lines
+added/removed, and PR reviews over a set of repos and a time window,
+aggregatable across providers.
 
 ## Architecture
 
@@ -13,8 +14,12 @@ crates/gitspin-core     Domain model: types, TimeWindow, config, and the
                         ContributionProvider trait. No forge knowledge, no I/O.
 crates/gitspin-github   GitHub adapter: read-only REST implementation of the
                         trait. Pure response parsers are unit-tested offline.
+crates/gitspin-forgejo  Forgejo adapter: read-only REST (API v1)
+                        implementation of the trait, same offline parser tests.
 crates/gitspin-cli      CLI + HTTP + MCP surfaces, projected by Hydra from
                         api/operations.yaml (single source of truth).
+crates/gitspin-codegen  Thin shim over the pinned hydra-codegen library; writes
+                        and checks the committed generated artifacts.
 ```
 
 ### Hydra is the sole projection mechanism
@@ -38,9 +43,9 @@ require an LLM: every surface is ordinary Rust with one dispatch function
 
 | Provider | Status |
 |----------|--------|
-| GitHub   | Implemented (read-only: commits, contributors, PR reviews) |
+| GitHub   | Implemented (read-only: commits, contributors, lines changed, PR reviews) |
 | GitLab   | Not implemented; requests return `NotImplemented` (HTTP 501) |
-| Forgejo  | Deferred — same |
+| Forgejo  | Implemented (read-only: commits, contributors, lines changed, PR reviews) |
 
 ## Usage
 
@@ -87,7 +92,4 @@ cd crates/gitspin-cli && cargo run --locked -p gitspin-codegen --bin gitspin-cod
 
 ## Roadmap
 
-- GitHub adapter: window filtering for reviews; pagination.
 - GitLab adapter.
-- Forgejo adapter.
-- Cross-provider aggregation reports.
